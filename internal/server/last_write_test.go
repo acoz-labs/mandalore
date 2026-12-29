@@ -364,6 +364,38 @@ func TestLastWriteMissingEnrolment(t *testing.T) {
 	}
 }
 
+// An older copy saved to elsewhere can have more writes than the file it
+// replaces, and a later one. It still lacks the write.
+func TestLastWriteMissingFromACopyWithMoreWrites(t *testing.T) {
+	r := newLastRig(t, false)
+	r.start()
+	r.save(1)
+	r.stop()
+	putBack := r.aside()
+	r.start()
+	r.save(1)
+	r.stop()
+	ws := writesIn(t, r.db, false)
+	r.recordedIs(newestOf(ws))
+	putBack()
+	m, err := OpenCLISignet(r.c, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if _, err := m.Remember(memory.Write{Kind: "fact", Summary: fmt.Sprintf("Saved elsewhere %d", i), Body: "Synthetic", Basis: "user-direction", Reason: "Synthetic"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Close()
+	before := writesIn(t, r.db, false)
+	if last := before[len(before)-1]; len(before) <= len(ws) || last.at <= ws[len(ws)-1].at {
+		t.Fatalf("the copy has %d writes to %d, the last at %d to %d", len(before), len(ws), last.at, ws[len(ws)-1].at)
+	}
+	r.start()
+	r.checkNotice(ws[len(ws)-1], before)
+}
+
 // The newest save shown is a save: housekeeping in the copy, as an upgrade
 // of an older schema writes at the start itself, isn't shown as one.
 func TestLastWriteNoticeSkipsHousekeeping(t *testing.T) {
@@ -874,10 +906,16 @@ func TestLastWriteRecordUnusable(t *testing.T) {
 	}
 }
 
-// Another program holding upkeep.db's write lock at the start delays the
-// comparison, not a save, and no save is recorded over the lost write.
+// Another program holding upkeep.db's write lock at the start: the start's
+// comparison waits once, not once a signet, and logs the loss; no save is
+// recorded over the lost write; and once the lock goes, the notice describes
+// the file the start found, not a save made since.
 func TestLastWriteRecordLocked(t *testing.T) {
 	r := newLastRig(t, false)
+	for _, slug := range []string{"b", "c", "d"} {
+		sig := testfixture.NewServerSignet(t, "extra "+slug)
+		r.c.Signets = append(r.c.Signets, SignetConfig{Slug: slug, Database: sig.Database, SignetID: sig.SignetID})
+	}
 	r.start()
 	r.save(1)
 	r.stop()
@@ -887,25 +925,47 @@ func TestLastWriteRecordLocked(t *testing.T) {
 	r.stop()
 	lost := newestOf(writesIn(t, r.db, false))
 	older()
-	// Not started: every other task's write to upkeep.db would wait too.
-	s, err := newServer(r.c, &syncBuffer{}, fastTiming)
+	before := writesIn(t, r.db, false)
+	held := before[len(before)-1].at
+
+	logs := &syncBuffer{}
+	s, err := newServer(r.c, logs, fastTiming)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	if err := s.upkeep.DB.SetWriteWait(100 * time.Millisecond); err != nil {
+	release := locktest.HoldWriteLock(t, r.c.UpkeepDB())
+	began := time.Now()
+	s.recordWrites(context.Background())
+	// Four signets waiting in turn take a second; the bound leaves room for
+	// a loaded machine only below that.
+	if took := time.Since(began); took >= 4*lastWriteWait {
+		t.Errorf("one pass over 4 signets took %s behind the lock, want about %s", took, lastWriteWait)
+	}
+	// Every other start-time write waits out the writer's own 5 s, so that is
+	// shortened for the start.
+	if err := s.upkeep.DB.SetWriteWait(20 * time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	release := locktest.HoldWriteLock(t, r.c.UpkeepDB())
-	s.recordWrites(context.Background())
-	saveRecord(t, s.signets["/mcp"], 1)
-	s.recordWrites(context.Background())
-	if got := servedRows(t, s.upkeep); !slices.Equal(got, []servedRow{{"a", lost, false}}) {
-		t.Fatalf("rows while locked: %v", got)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Start(ctx)
+	defer func() { cancel(); s.wait(); s.Close() }()
+	time.Sleep(time.Until(time.Unix(0, held).Truncate(time.Second).Add(time.Second)))
+	saveRecord(t, s.signets["/s/a/mcp"], 1)
+	time.Sleep(3 * lastWriteWait) // some passes behind the lock
+	for _, w := range servedRows(t, s.upkeep) {
+		if w.slug == "a" && w != (servedRow{"a", lost, false}) {
+			t.Fatalf("a row while locked: %v", w)
+		}
+	}
+	if n := strings.Count(logs.String(), lacks); n != 1 {
+		t.Errorf("the notice was logged %d times behind the lock:\n%s", n, logs)
 	}
 	release()
-	s.recordWrites(context.Background())
-	if got := servedRows(t, s.upkeep); len(got) != 2 || got[1] != (servedRow{"a", lost, true}) {
-		t.Fatalf("rows after the lock: %v", got)
+	eventually(t, 10*time.Second, "the loss stored once the lock is gone", func() bool {
+		return slices.Contains(servedRows(t, s.upkeep), servedRow{"a", lost, true})
+	})
+	res := s.lastWriteHealth(context.Background(), s.signets["/s/a/mcp"])
+	if res.State != serverdb.HealthWarn || !strings.Contains(res.Message, "was made "+inUTC(held)) {
+		t.Fatalf("health %+v, want the newest save %s", res, inUTC(held))
 	}
 }

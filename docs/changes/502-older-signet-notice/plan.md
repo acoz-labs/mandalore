@@ -56,6 +56,12 @@ committed. So a locked or failing `upkeep.db` can't let a new write replace the
 evidence. The log line comes before that transaction, so an `upkeep.db` that can't be
 written doesn't hide the loss.
 
+A pass over all signets waits 250 ms in total for another program's lock on
+`upkeep.db`, and ends there; the loop tries again. So a lock delays the start by that
+once, not by 5 s for each signet. What the first read of the signet found (when, and
+the newest save) is kept for every later try, so the notice never shows a save made
+after the start as one the file came with.
+
 - **A kill between the two databases' commits** leaves an older write recorded. It
   is still in `signet.db`, so the next start says nothing.
 - **A kill before the missing row is stored:** the next start finds the loss again.

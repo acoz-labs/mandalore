@@ -616,6 +616,42 @@ func (d *DB) Transact(ctx context.Context, fn func(*sql.Tx) error) error {
 	return d.transact(ctx, fn)
 }
 
+// TransactWithin is Transact, but waits for another process's write lock for
+// up to wait instead of the writer's own time. It keeps the writer's one
+// connection for that long, so writes queued behind it wait less too.
+func (d *DB) TransactWithin(ctx context.Context, wait time.Duration, fn func(*sql.Tx) error) (err error) {
+	if d.Writer == nil {
+		return ErrReadOnly
+	}
+	c, err := d.Writer.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, c.Close()) }()
+	set := func(ctx context.Context, wait time.Duration) error {
+		_, err := c.ExecContext(ctx, "PRAGMA busy_timeout("+strconv.Itoa(int(max(wait, 0)/time.Millisecond))+")")
+		return err
+	}
+	if err := set(ctx, wait); err != nil {
+		return err
+	}
+	// A connection the context's end made unusable is dropped, and its
+	// replacement opens with the writer's own wait.
+	defer func() {
+		if e := set(context.WithoutCancel(ctx), d.wait); e != nil && !errors.Is(e, driver.ErrBadConn) {
+			err = errors.Join(err, e)
+		}
+	}()
+	tx, err := c.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	return tx.Commit()
+}
+
 // Exec returns a step that runs fixed DDL.
 func Exec(ddl string) Step {
 	return func(ctx context.Context, tx *sql.Tx) error {

@@ -9,12 +9,18 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb"
 	"github.com/acoz-labs/mandalore/internal/upkeep"
 )
 
 // taskLastWrite is the check that a signet.db still holds the last write
 // this server recorded for it (#502).
 const taskLastWrite = "last write"
+
+// lastWriteWait is how long one pass over all signets waits, in total, for
+// another program's lock on upkeep.db. The start makes a pass before it
+// serves, and the scheduler's writes queue behind the loop's.
+const lastWriteWait = 250 * time.Millisecond
 
 // lastWriteNotice is how long the notice of a missing write stands.
 const lastWriteNotice = 7 * daily
@@ -65,11 +71,13 @@ type lastWrite struct {
 
 // recordWrites compares each signet with its recorded last write, once a
 // start, and from then on records its newest one. A failure never stops a
-// start or a save: it is logged once and tried again at the next call.
+// start or a save: it is logged once and tried again at the next call. A
+// lock on upkeep.db ends the pass.
 func (s *Server) recordWrites(ctx context.Context) {
+	until := time.Now().Add(lastWriteWait)
 	for _, g := range s.signets {
 		g.last.mu.Lock()
-		err := s.recordWrite(ctx, g)
+		err := s.recordWrite(ctx, g, until)
 		if ctx.Err() == nil {
 			if err != nil && !g.last.failing {
 				s.log.Printf("signet %s: cannot check or record its last write; retrying", g.config.Slug)
@@ -77,29 +85,45 @@ func (s *Server) recordWrites(ctx context.Context) {
 			g.last.failing = err != nil
 		}
 		g.last.mu.Unlock()
+		if signetdb.IsBusy(err) {
+			return
+		}
 	}
 }
 
-// recordWrite does recordWrites's work for one signet, under its last.mu.
-func (s *Server) recordWrite(ctx context.Context, g *signet) error {
+// recordWrite does recordWrites's work for one signet, under its last.mu,
+// waiting for a lock on upkeep.db until then.
+func (s *Server) recordWrite(ctx context.Context, g *signet, until time.Time) error {
 	store, err := g.memory.Store()
 	if err != nil {
 		return err
 	}
 	signet := store.DB().Reader()
 	if !g.last.compared {
-		return s.compareWrites(ctx, g, signet)
+		return s.compareWrites(ctx, g, signet, until)
 	}
 	var id string
 	var at int64
 	if err := signet.QueryRowContext(ctx, newestWriteSQL).Scan(&id, &at); err != nil || id == g.last.recorded {
 		return err
 	}
-	if err := s.upkeep.DB.Transact(ctx, func(tx *sql.Tx) error { return setLastWrite(ctx, tx, g, id, at) }); err != nil {
+	if err := s.upkeep.DB.TransactWithin(ctx, time.Until(until), func(tx *sql.Tx) error { return setLastWrite(ctx, tx, g, id, at) }); err != nil {
 		return err
 	}
 	g.last.recorded = id
 	return nil
+}
+
+// comparedWrites reports whether this start has compared the signet at slug.
+func (s *Server) comparedWrites(slug string) bool {
+	for _, g := range s.signets {
+		if g.config.Slug == slug {
+			g.last.mu.Lock()
+			defer g.last.mu.Unlock()
+			return g.last.compared
+		}
+	}
+	return false
 }
 
 func setLastWrite(ctx context.Context, tx *sql.Tx, g *signet, id string, at int64) error {
@@ -114,7 +138,7 @@ func setLastWrite(ctx context.Context, tx *sql.Tx, g *signet, id string, at int6
 // In one transaction it marks a last write that isn't there as missing, drops
 // the missing ones that are back or whose notice has ended, and records the
 // signet's newest write as the last one.
-func (s *Server) compareWrites(ctx context.Context, g *signet, signet *sql.DB) error {
+func (s *Server) compareWrites(ctx context.Context, g *signet, signet *sql.DB, until time.Time) error {
 	if g.last.found.IsZero() {
 		var newest sql.NullInt64
 		if err := signet.QueryRowContext(ctx, newestSaveSQL).Scan(&newest); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -123,9 +147,6 @@ func (s *Server) compareWrites(ctx context.Context, g *signet, signet *sql.DB) e
 		g.last.found, g.last.foundSave = s.now(), newest
 	}
 	found, newestSave := g.last.found, g.last.foundSave
-	if _, err := s.upkeep.DB.Writer.ExecContext(ctx, servedWritesTable); err != nil {
-		return err
-	}
 	type served struct {
 		id      string
 		at      int64
@@ -133,20 +154,26 @@ func (s *Server) compareWrites(ctx context.Context, g *signet, signet *sql.DB) e
 		present bool
 	}
 	var recorded []served
-	rows, err := s.upkeep.DB.Reader.QueryContext(ctx, "SELECT write_id, at, missing_since FROM served_writes WHERE signet_slug = ? AND signet_id = ?", g.config.Slug, g.config.SignetID)
-	if err != nil {
+	var table bool
+	if err := s.upkeep.DB.Reader.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'served_writes')").Scan(&table); err != nil {
 		return err
 	}
-	for rows.Next() {
-		var w served
-		if err := rows.Scan(&w.id, &w.at, &w.missing); err != nil {
-			rows.Close()
+	if table {
+		rows, err := s.upkeep.DB.Reader.QueryContext(ctx, "SELECT write_id, at, missing_since FROM served_writes WHERE signet_slug = ? AND signet_id = ?", g.config.Slug, g.config.SignetID)
+		if err != nil {
 			return err
 		}
-		recorded = append(recorded, w)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
+		for rows.Next() {
+			var w served
+			if err := rows.Scan(&w.id, &w.at, &w.missing); err != nil {
+				rows.Close()
+				return err
+			}
+			recorded = append(recorded, w)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
 	}
 	var id string
 	var at int64
@@ -166,7 +193,10 @@ func (s *Server) compareWrites(ctx context.Context, g *signet, signet *sql.DB) e
 			s.log.Printf("warning: %s", missingNotice(g.config.Slug, w.at, found.UnixNano(), newestSave))
 		}
 	}
-	err = s.upkeep.DB.Transact(ctx, func(tx *sql.Tx) error {
+	err := s.upkeep.DB.TransactWithin(ctx, time.Until(until), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, servedWritesTable); err != nil {
+			return err
+		}
 		for _, w := range recorded {
 			var err error
 			switch {

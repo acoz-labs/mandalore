@@ -499,9 +499,13 @@ func (s *Server) Start(ctx context.Context) {
 	// A restart clears a database files alarm, and the backup failure it
 	// caused, only once the checks run on the new files, so they run at
 	// every start, not up to a minute later. So does the last write check,
-	// whose finding is this start's.
+	// whose finding is this start's, unless a lock on upkeep.db kept it from
+	// one: then this write would wait for the lock too.
 	for _, task := range tasks {
 		if task.Name != taskDatabaseFiles && task.Name != taskBackup && task.Name != taskLastWrite {
+			continue
+		}
+		if task.Name == taskLastWrite && !s.comparedWrites(task.Scope) {
 			continue
 		}
 		if err := sched.DueNow(ctx, task.Name, task.Scope); err != nil {
