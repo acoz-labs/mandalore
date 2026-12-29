@@ -346,6 +346,22 @@ func TestLiveCheckWithoutASocket(t *testing.T) {
 	}
 }
 
+// A stopped server's failing row in upkeep.db stays failing, with its advice,
+// when no report of the check itself is left.
+func TestLiveCheckKeepsAStoppedServersFailingRow(t *testing.T) {
+	c, s := askable(t)
+	const advice = "The recorded advice."
+	if err := s.upkeep.SetHealth(context.Background(), "a", taskDatabaseFiles, serverdb.HealthFail, advice, 1); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	row, _ := statusRow(t, c, "a")
+	if row.State != serverdb.HealthFail || row.Since != 1 || !strings.HasPrefix(row.Message, "Not checked for this answer: no server answered") ||
+		!strings.HasSuffix(row.Message, "The last check recorded, at a time that isn't known, found a problem, and its advice is for a server that is still running: "+advice) {
+		t.Errorf("%+v", row)
+	}
+}
+
 // An upgrade at start, with its copy, works beside a socket left in the state
 // folder and one in the signet's.
 func TestLiveCheckSocketLeftBesideAnUpgrade(t *testing.T) {

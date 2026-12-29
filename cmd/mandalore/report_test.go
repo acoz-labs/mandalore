@@ -332,8 +332,13 @@ func crashed(t *testing.T) *left {
 	return l
 }
 
+// copyTree copies a stopped server's folder. The socket a killed one left
+// goes first, as a Go copy refuses it.
 func copyTree(t *testing.T, from, to string) {
 	t.Helper()
+	if err := os.Remove(filepath.Join(from, "state", "live-check.sock")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
 		t.Fatal(err)
 	}
