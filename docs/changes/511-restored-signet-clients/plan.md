@@ -155,15 +155,17 @@ put-back label is 11 bytes longer than the first one, so both are tested at the 
   `internal/api`, and the comment in `last_write_test.go` that says such a client
   can't save any more.
 - **Race steps**: `bin/ci`. On #510's receipt the last `internal/server` step took
-  323 s, against the 333 s that leaves room for a loaded machine. The new tests are
-  named `TestEnrol…` and run in `^Test[D-K]` (207 s). The last step is split at
-  `^TestR` (67 tests; 50 stay, which is `internal/racesteps`' minimum). Per-test times
-  from a run with the new tests confirm the letters or change them.
+  323 s, against the 333 s that leaves room for a loaded machine. It is split at
+  `^TestR` (67 tests). The new tests first ran in `^Test[D-K]` as `TestEnrol…` and took
+  it to 368 s, so they are named `TestUnenrolled…` and run in the last step, which the
+  split left at 111 s.
 - **`docs/server.md`**:
   - the save errors: add `client.unenrolled` and `store.unavailable`, and say that
     `store.busy` covers recording a device;
   - "Writes": the 1 s wait also covers `server.db` on a client's first save;
-  - a damaged device record: the restore advice above;
+  - a damaged device record: the restore advice above, and how to pick the copy, by
+    `last_ok_at` of the `database check`, since that check can notice the damage about
+    a day late;
   - signet slugs: under a slug used before, the old signet's clients can use the new
     one. An OAuth client's grant is kept by slug, and the local client's access comes
     from `loopback-trust` and `local_scope`, which cover every signet served. A

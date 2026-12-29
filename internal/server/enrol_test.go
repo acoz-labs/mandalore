@@ -196,7 +196,7 @@ func oauthApproved(t *testing.T, document bool) (*enrolling, *oauthEnv, func() s
 // Criteria 1 and 4: with an older signet.db from before a client's
 // enrolment put back, the client's next save works, as the same device,
 // recorded once however many restarts and saves follow.
-func TestEnrolAfterAnOlderCopy(t *testing.T) {
+func TestUnenrolledAfterAnOlderCopy(t *testing.T) {
 	for name, build := range map[string]func(*testing.T) *enrolling{
 		"local":           localClient,
 		"oauth":           func(t *testing.T) *enrolling { e, _, _ := oauthApproved(t, false); return e },
@@ -271,7 +271,7 @@ func TestEnrolAfterAnOlderCopy(t *testing.T) {
 // Criterion 2: only the enrolment is lost. The start adds nothing and gives
 // #502's notice; the save works. A retried request from before keeps its
 // receipt, as the digest names the device.
-func TestEnrolAfterOnlyTheEnrolmentWasLost(t *testing.T) {
+func TestUnenrolledAfterOnlyTheEnrolmentWasLost(t *testing.T) {
 	r := newLastRig(t, false)
 	r.start()
 	r.save(2)
@@ -301,7 +301,7 @@ func TestEnrolAfterOnlyTheEnrolmentWasLost(t *testing.T) {
 }
 
 // Approving a client again also puts its device back.
-func TestEnrolAtAnotherApproval(t *testing.T) {
+func TestUnenrolledAtAnotherApproval(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	register(t, c, "c1", "device-lost")
 	s, _ := servedUnstarted(t, c)
@@ -315,7 +315,7 @@ func TestEnrolAtAnotherApproval(t *testing.T) {
 }
 
 // Criterion 3: access is server.db's alone, whichever signet.db is in place.
-func TestEnrolWidensNoAccess(t *testing.T) {
+func TestUnenrolledWidensNoAccess(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, e *oauthEnv, client, installation string)
@@ -410,7 +410,7 @@ func writeCalls() map[string]map[string]any {
 
 // Criterion 3: a client that may not write, or not with that tool, is
 // refused before its device is looked at, on every write tool.
-func TestEnrolComesAfterTheAccessChecks(t *testing.T) {
+func TestUnenrolledComesAfterTheAccessChecks(t *testing.T) {
 	c := droidConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	register(t, c, "c1", "device-lost-agent")
 	register(t, c, "d1", "not a device ID")
@@ -438,7 +438,7 @@ func TestEnrolComesAfterTheAccessChecks(t *testing.T) {
 }
 
 // Every write tool puts a missing device back, under its ID.
-func TestEnrolOnEveryWriteTool(t *testing.T) {
+func TestUnenrolledOnEveryWriteTool(t *testing.T) {
 	c := droidConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	names := map[string]Client{}
 	for tool := range writeCalls() {
@@ -465,7 +465,7 @@ func TestEnrolOnEveryWriteTool(t *testing.T) {
 
 // Criterion 4: calls at once, by a client whose device is missing, by a new
 // one and by one whose ID is invalid, leave one device each.
-func TestEnrolOnceForCallsAtOnce(t *testing.T) {
+func TestUnenrolledOnceForCallsAtOnce(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	register(t, c, "missing", "device-lost")
 	register(t, c, "invalid", "not a device ID")
@@ -508,7 +508,7 @@ func TestEnrolOnceForCallsAtOnce(t *testing.T) {
 // Criterion 6 and #404: another program holds either database's write lock
 // while a device is recorded. Each write tool says so, retryable, with
 // nothing saved; the same request then saves, with one device.
-func TestEnrolLockTimeout(t *testing.T) {
+func TestUnenrolledLockTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name, locked, known string
 	}{
@@ -564,7 +564,7 @@ func TestEnrolLockTimeout(t *testing.T) {
 }
 
 // The same answer on every path that records a device, for each database.
-func TestEnrolLockTimeoutOnEveryPath(t *testing.T) {
+func TestUnenrolledLockTimeoutOnEveryPath(t *testing.T) {
 	c := droidConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	register(t, c, "c1", "device-lost")
 	register(t, c, "d1", "device-lost-droid")
@@ -599,7 +599,7 @@ func TestEnrolLockTimeoutOnEveryPath(t *testing.T) {
 
 // An ID in server.db that can't name a device is replaced on a permitted
 // write, not at start, and the log doesn't print it.
-func TestEnrolReplacesAnInvalidID(t *testing.T) {
+func TestUnenrolledReplacesAnInvalidID(t *testing.T) {
 	for name, invalid := range map[string]string{"malformed": "Not A Device\nID", "empty": ""} {
 		t.Run(name, func(t *testing.T) {
 			r := newLastRig(t, false)
@@ -631,7 +631,7 @@ func TestEnrolReplacesAnInvalidID(t *testing.T) {
 
 // A row that became good since the server read it is used, not replaced:
 // one with an invalid ID, and one the server didn't know.
-func TestEnrolKeepsAGoodRow(t *testing.T) {
+func TestUnenrolledKeepsAGoodRow(t *testing.T) {
 	for name, was := range map[string]string{"invalid at start": "not a device ID", "absent at start": ""} {
 		t.Run(name, func(t *testing.T) {
 			c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
@@ -654,7 +654,7 @@ func TestEnrolKeepsAGoodRow(t *testing.T) {
 
 // Criterion 5: a read or write that fails is not a missing device, says it
 // can be retried, and changes nothing.
-func TestEnrolFailures(t *testing.T) {
+func TestUnenrolledFailures(t *testing.T) {
 	const hidden = "ALTER TABLE %s RENAME TO hidden_%[1]s"
 	const back = "ALTER TABLE hidden_%s RENAME TO %[1]s"
 	for _, tc := range []struct {
@@ -714,7 +714,7 @@ func TestEnrolFailures(t *testing.T) {
 // Criterion 5: a device record with a blank label, which only another
 // program can store, is the one thing a client can't be enrolled past. The
 // advice, a copy from before the change, works, though it has fewer saves.
-func TestEnrolDamagedDeviceRecord(t *testing.T) {
+func TestUnenrolledDamagedDeviceRecord(t *testing.T) {
 	r := newLastRig(t, false)
 	r.start()
 	r.save(1)
@@ -749,7 +749,7 @@ func TestEnrolDamagedDeviceRecord(t *testing.T) {
 
 // A very long host, with or without a name, still gives a label the signet
 // takes, first and put back (#511).
-func TestEnrolLongHost(t *testing.T) {
+func TestUnenrolledLongHost(t *testing.T) {
 	host := strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + "." + strings.Repeat("c", 60) + "." + strings.Repeat("d", 47) + ".example.com"
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	register(t, c, "inst-known-named", "device-lost-named")
@@ -776,7 +776,7 @@ func TestEnrolLongHost(t *testing.T) {
 
 // A withdrawal or restore behind a held lock can be retried too, by a
 // client already enrolled, as every other save can.
-func TestEnrolledVisibilityLockTimeout(t *testing.T) {
+func TestVisibilityLockTimeoutIsRetryable(t *testing.T) {
 	r := newLastRig(t, false)
 	r.start()
 	session := connect(t, r.h, "/mcp", writeToken)
@@ -803,7 +803,7 @@ func toolText(t *testing.T, s *sdk.ClientSession, tool string, args any) string 
 // Criterion 7: the file in use has 7 saves and the newer time, an older one
 // 10, half of them only in its own -wal. The documented comparison leads to
 // the 10, and the documented step puts all 10 in place.
-func TestEnrolRestoreStepsLeadToMoreSaves(t *testing.T) {
+func TestUnenrolledRestoreStepsLeadToMoreSaves(t *testing.T) {
 	r := newLastRig(t, false)
 	r.start()
 	r.stop()

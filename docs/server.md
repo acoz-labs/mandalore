@@ -1219,10 +1219,24 @@ its own HTTP MCP server and deny the synced connector there with a
 
 A save is refused with `client.unenrolled` when the client's device record in
 `signet.db` has a blank label. Mandalore never writes one, so another program
-changed the file. Stop the server, keep the current file with its `-wal`, and
-restore a copy from before that change, **even if it has fewer saves**: here the
-file with more is the damaged one. Saves made since that copy are only in the file
-it replaces.
+changed the file. Other clients can fail too: `search` and `bounty_list` are
+refused for everyone while the record is there. Put back a copy from before that change,
+**even if it has fewer saves**: here the file with more is the damaged one.
+
+1. **Find when the file was last good.** In `signet_status`, or `mandalore server
+   status`, take `last_ok_at` of the signet's `database check`. It is in nanoseconds;
+   its first 10 digits are seconds, and `date -u -r SECONDS +%Y-%m-%dT%H:%M:%SZ`
+   prints them as `--at` takes them (on Linux, `-d @SECONDS` for `-r SECONDS`). Don't go by when the check began to fail: it runs only
+   daily and at each start, so the damage can be about a day older, and until its next
+   run the check still says `ok`.
+2. **Restore the backup** of that time to a new folder, with `mandalore backup restore`
+   and `--at` ([Backup](#backup)). Without a backup, use any copy of the file made
+   before that time.
+3. **Put it in place:** stop the server, then follow
+   [step 4](#a-start-refused-because-a-databases-files-changed) of the restore steps
+   for a backup, or step 3 for a file moved aside. Keep the damaged file with its
+   `-wal`: saves made since the copy are only there.
+4. **Start the server.** Its `database check` should say `ok` within a few minutes.
 
 ## Backup
 

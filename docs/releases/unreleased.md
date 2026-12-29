@@ -128,6 +128,11 @@ stays so, whichever `signet.db` is in place.
   device are `store.unavailable`, which can be retried.
 - **A client on a very long host name** could never save, as its device label was too
   long. The label now shortens the host.
+- **A slug used again for a new signet:** clients of the old signet could already read
+  the new one, but their saves were refused. Those saves now work. This covers OAuth
+  clients, whose access `server.db` keeps by slug, and the `local` client, whose access
+  comes from `loopback-trust` and `local_scope`. To keep the OAuth clients out until you
+  approve them, [give a new signet a new slug](../server.md#a-new-signet-needs-a-new-slug).
 - **Choosing between two copies of `signet.db`:** `docs/server.md` now says plainly to
   use the file with more of your saves, not the one with the newer time, and to compare
   copies made with each file's own `-wal`.
