@@ -54,10 +54,18 @@ func (s *Server) logLeftover(role string, err error) {
 // opening runs just before a database's first open.
 func (s *Server) opening(role string) { s.logLeftover(role, s.leftovers[role].Opening()) }
 
-// leftoverRefused records a start refused because a database file changed.
+// leftoverRefused records what a refused start knows of each database file
+// that was replaced under it, whether the guard found that or the start failed
+// for a reason of the new file's own.
 func (s *Server) leftoverRefused(err error) {
-	if e := (*changedAtStart)(nil); errors.As(err, &e) && e.database {
-		s.logLeftover(e.role, s.leftovers[e.role].Changed(e.wal))
+	if err == nil {
+		return
+	}
+	var e *changedAtStart
+	errors.As(err, &e)
+	for role, l := range s.leftovers {
+		found := e != nil && e.role == role && e.database
+		s.logLeftover(role, l.Refused(found, found && e.wal))
 	}
 }
 
@@ -72,7 +80,7 @@ func (s *Server) leftoverArmed(d liveDB, err error) {
 	if d.db.Armed() {
 		s.logLeftover(role, l.Armed())
 	} else if _, database, wal := changeCause("", err); database != "" {
-		s.logLeftover(role, l.Changed(wal))
+		s.logLeftover(role, l.Refused(true, wal))
 	}
 }
 

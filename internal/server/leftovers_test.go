@@ -559,8 +559,11 @@ func TestWALCopiedBeforeAnyOpen(t *testing.T) {
 func TestWALCopiesExpireWithoutARestart(t *testing.T) {
 	r := newWALRig(t, roleSignet)
 	r.run(1)
-	s, stop := r.start()
-	defer stop()
+	s, err := newServer(r.c, &syncBuffer{}, fastTiming) // no loop reads the clock
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
 	task := false
 	for _, x := range s.tasks() {
 		task = task || x.Name == taskLeftover && x.Scope == "a" && x.Every <= daily
@@ -568,12 +571,107 @@ func TestWALCopiesExpireWithoutARestart(t *testing.T) {
 	if !task || len(r.copiesOf("crash-wal")) != 1 {
 		t.Fatalf("task %v, copies %v", task, r.copiesOf("*"))
 	}
-	s.leftovers["a"].Expire(time.Now().Add(6 * daily))
+	at := time.Now().Add(6 * daily)
+	s.clock = func() time.Time { return at }
+	r.health(s)
 	if len(r.copiesOf("crash-wal")) != 1 {
 		t.Error("a copy went early")
 	}
-	s.leftovers["a"].Expire(time.Now().Add(7*daily + time.Minute))
+	at = at.Add(daily + time.Minute)
+	r.health(s)
 	if len(r.copiesOf("*")) != 0 {
 		t.Error("a copy outlived its 7 days")
+	}
+}
+
+// A signet's file replaced after the copies were made and before the signet's
+// own first open, while server.db upgrades. The start fails for a reason of the
+// new file's own; the log is still kept as the old file's, with the notice.
+func TestWALOfAFileReplacedBeforeItsOwnOpen(t *testing.T) {
+	for _, with := range []string{"another database", "an empty file"} {
+		t.Run(with, func(t *testing.T) {
+			r := newWALRig(t, roleSignet)
+			r.run(9)
+			old, file := filepath.Join(t.TempDir(), "old.db"), filepath.Join(t.TempDir(), "file")
+			must(t, os.WriteFile(file, nil, 0600))
+			if with == "another database" {
+				file = r.another()
+			}
+			needsUpgrade(t, &serverdb.Kind, once(func() {
+				must(t, os.Rename(r.db, old))
+				must(t, os.Rename(file, r.db))
+			}))
+			for range 3 {
+				refusedStart(t, r.c)
+			}
+			logs := r.copiesOf("replaced-wal")
+			if len(logs) != 1 || r.holds(old, logs[0]) != 9 {
+				t.Fatalf("the old file's log isn't offered: %v", r.copiesOf("*"))
+			}
+			r.putServable()
+			s, stop := r.start()
+			defer stop()
+			r.noticed(s, old, "A copy of that log is kept until")
+		})
+	}
+}
+
+// The replaced file is put back with its log and served; a later, intended
+// restore isn't warned of, and the old copy, now behind the file, isn't offered.
+func TestWALCopyOfAFileServedAgain(t *testing.T) {
+	eachRole(t, func(t *testing.T, r *walRig) {
+		r.run(9)
+		old := filepath.Join(t.TempDir(), "old.db")
+		r.refusedWhile(func() {
+			must(t, os.Rename(r.db, old))
+			must(t, os.Rename(r.another(), r.db))
+		})
+		must(t, os.Rename(old, r.db))
+		s, stop := r.start()
+		r.save(s, 2)
+		stop()
+		if n := r.holds(r.db, ""); n != 11 {
+			t.Fatalf("%d of 11 saves", n)
+		}
+		r.putServable()
+		s, stop = r.start()
+		defer stop()
+		if state, message := r.health(s); state != serverdb.HealthOK || len(r.copiesOf("replaced-wal")) != 0 {
+			t.Errorf("a stale copy is offered: %s %s %v", state, message, r.copiesOf("*"))
+		}
+	})
+}
+
+// A session start names the check from the first minute after a start, and
+// says nothing of a recovery once the copies are gone.
+func TestWALNoticeAtASessionStart(t *testing.T) {
+	r := newWALRig(t, roleSignet)
+	r.run(3)
+	old := filepath.Join(t.TempDir(), "old.db")
+	must(t, os.Rename(r.db, old))
+	must(t, os.Rename(r.pristine, r.db))
+	s, stop := r.start()
+	defer stop()
+	g := s.signets[r.c.mcpPath("a")]
+	lines := func() (out string) {
+		notices, _ := g.startNotices(t.Context(), Client{ID: "c1"}, ContextInput{})
+		for _, n := range notices {
+			out += n.text + "\n"
+			if n.spend != nil {
+				g.server.observations.mu.Lock()
+				n.spend(g.server.observations)
+				g.server.observations.mu.Unlock()
+			}
+		}
+		return out
+	}
+	eventually(t, 10*time.Second, "the session start warns", func() bool { return strings.Contains(lines(), taskLeftover) })
+	for _, f := range r.copiesOf("*") {
+		must(t, os.Remove(f))
+	}
+	h := s.leftoverHealth("a")
+	must(t, s.upkeep.SetHealth(t.Context(), "a", taskLeftover, h.State, h.Message, time.Now().UnixNano()))
+	if got := lines(); h.State != serverdb.HealthOK || strings.Contains(got, taskLeftover) {
+		t.Errorf("%s; the session start says: %s", h.State, got)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/searchindex"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 var ctx = context.Background()
@@ -1549,5 +1550,31 @@ func TestShipperRefusesASelfCheckpointingWriter(t *testing.T) {
 			}
 			t.Fatalf("%s: NewShipper = %v, want ErrSelfCheckpointing", name, err)
 		}
+	}
+}
+
+// countingFiles counts the connections the shipper opens through the guard.
+type countingFiles struct {
+	*sqlstore.DB
+	opened int
+}
+
+func (c *countingFiles) Guarded(dsn string) *sql.DB { c.opened++; return c.DB.Guarded(dsn) }
+
+// Both of the shipper's connections, the checkpointer and the pin, open
+// through the server's guard: by path, either could write the server's WAL
+// into a file put there (#506).
+func TestShipperOpensThroughTheGuard(t *testing.T) {
+	r := newRig(t, true)
+	src := r.source()
+	files := &countingFiles{DB: r.signet.Files()}
+	src.Files = files
+	s, err := NewShipper(r.cfg, r.keys, r.state, src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if files.opened != 2 {
+		t.Errorf("%d connections passed the guard, want 2", files.opened)
 	}
 }

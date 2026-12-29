@@ -80,7 +80,7 @@ type leftNotice struct {
 
 // Leftover is one database's leftover -wal at one start. Call Keep before
 // the process opens any database, Opening just before this one's first open,
-// then Changed or Armed.
+// then Refused or Armed.
 type Leftover struct {
 	path, record string
 	start        time.Time
@@ -88,6 +88,7 @@ type Leftover struct {
 	present      bool       // Keep found one
 	size         int64      // its size
 	wal          FileNumber
+	empty        bool // it held nothing, or there was none
 	rec          *leftRecord
 	replaced     bool
 	own          *leftCopy // the copy that equals the -wal Keep found
@@ -97,7 +98,7 @@ type Leftover struct {
 
 // NewLeftover is for the database at path. record is its record's file.
 func NewLeftover(path, record string, start time.Time) *Leftover {
-	return &Leftover{path: path, record: record, start: start.UTC().Truncate(time.Millisecond)}
+	return &Leftover{path: path, record: record, empty: true, start: start.UTC().Truncate(time.Millisecond)}
 }
 
 // leftCopy is one copy, read from its name.
@@ -164,7 +165,7 @@ func (l *Leftover) Keep() (logs []string) {
 	}
 	l.wal, _ = fileNumber(l.path + "-wal")
 	l.replaced = l.rec != nil && l.file.isNot(l.rec.Database) && l.wal.is(l.rec.WAL)
-	if w.Size() <= walHeader {
+	if l.empty = w.Size() <= walHeader; l.empty {
 		if l.replaced {
 			l.noticed(l.rec.Database).NoCopy, l.notice.Empty = true, true
 		}
@@ -193,7 +194,9 @@ func (l *Leftover) Keep() (logs []string) {
 	}
 	switch {
 	case l.own != nil && l.replaced:
-		l.relabel(file)
+		l.lost(file)
+	case l.own != nil && kind == copyUnsure && l.own.kind == copyCrash:
+		l.relabel(kind, l.own.file) // kept longer, still named for its file
 	case l.own != nil:
 	case l.replaced && len(ofKind(copies, copyReplaced)) >= replacedCopies:
 		l.noticed(file).NoCopy = true
@@ -215,8 +218,7 @@ func (l *Leftover) Keep() (logs []string) {
 	}
 	// The new file after the -wal, so it can't use up the space the old
 	// saves need. An empty one is refused before any open and holds nothing.
-	fresh := func(c leftCopy) bool { return c.kind == copyNewFile && c.file == l.file && l.sinceRecord(c) }
-	if l.replaced && l.size > 0 && !slices.ContainsFunc(copies, fresh) {
+	if l.replaced && l.size > 0 && !l.madeSince(copies, copyNewFile, l.file) {
 		err := errCopyLimit
 		if len(ofKind(copies, copyNewFile)) < replacedCopies {
 			err = copyFile(l.path, l.name(copyNewFile, l.file), l.file, true)
@@ -229,17 +231,19 @@ func (l *Leftover) Keep() (logs []string) {
 	return logs
 }
 
-func (l *Leftover) sinceRecord(c leftCopy) bool { return c.start.UnixNano() > l.rec.Start }
+// madeSince reports a copy of this kind and file made by a start after the one
+// that wrote the record.
+func (l *Leftover) madeSince(copies []leftCopy, kind string, file FileNumber) bool {
+	return slices.ContainsFunc(copies, func(c leftCopy) bool {
+		return c.kind == kind && c.file == file && c.start.UnixNano() > l.rec.Start
+	})
+}
 
 // found reports that an earlier start found this same replacement and served
 // it, but couldn't write its record: it copied both files, and the -wal has
 // changed since, so what the -wal holds now is the new file's.
 func (l *Leftover) found(copies []leftCopy) bool {
-	return l.own == nil &&
-		slices.ContainsFunc(copies, func(c leftCopy) bool { return c.kind == copyReplaced && l.sinceRecord(c) }) &&
-		slices.ContainsFunc(copies, func(c leftCopy) bool {
-			return c.kind == copyNewFile && c.file == l.file && l.sinceRecord(c)
-		})
+	return l.own == nil && l.madeSince(copies, copyReplaced, l.rec.Database) && l.madeSince(copies, copyNewFile, l.file)
 }
 
 // noticed returns this start's notice of a replacement of old.
@@ -250,59 +254,73 @@ func (l *Leftover) noticed(old FileNumber) *leftNotice {
 	return l.notice
 }
 
-// relabel marks this start's copy as the replaced file old's log. Only a
-// copy equal to the -wal at this start may be: an older one can lack saves,
-// and shows no error when it hides them.
-func (l *Leftover) relabel(old FileNumber) {
-	if l.own.kind == copyReplaced {
-		return
-	}
-	name := l.name(copyReplaced, old)
-	if len(ofKind(l.copies(), copyReplaced)) >= replacedCopies || os.Link(l.own.name, name) != nil {
-		l.noticed(old).NoCopy = true
-		return
+// relabel renames this start's copy, unless another has the name.
+func (l *Leftover) relabel(kind string, file FileNumber) bool {
+	name := l.name(kind, file)
+	if os.Link(l.own.name, name) != nil {
+		return false
 	}
 	os.Remove(l.own.name)
-	l.own = &leftCopy{name, copyReplaced, l.start, old}
+	l.own = &leftCopy{name, kind, l.start, file}
+	return true
+}
+
+// lost marks this start's copy as the replaced file old's log, or notes that
+// there is none. Only a copy equal to the -wal at this start may be: an older
+// one can lack saves, and shows no error when it hides them.
+func (l *Leftover) lost(old FileNumber) {
+	switch {
+	case l.own == nil:
+		n := l.noticed(old)
+		n.NoCopy, n.Empty = true, l.empty
+	case l.own.kind == copyReplaced:
+	case len(ofKind(l.copies(), copyReplaced)) >= replacedCopies || !l.relabel(copyReplaced, old):
+		l.noticed(old).NoCopy = true
+	}
 }
 
 // Opening writes the record just before the database's first open: when
-// there is none, and when the file is a replacement. SQLite can go on using
-// the same -wal for the new database, so a later start must not take that
-// for the old file's.
+// there is none, and when the file is a replacement, also one made since
+// Keep. SQLite can go on using the same -wal for the new database, so a later
+// start must not take that for the old file's.
 func (l *Leftover) Opening() error {
-	if l.skip || !l.present || l.size == 0 || l.rec != nil && !l.replaced {
+	if l.skip || !l.present {
+		return nil
+	}
+	if now, _ := fileNumber(l.path); now.isNot(l.file) {
+		l.lost(l.file)
+		l.file, l.replaced = now, true
+	}
+	if l.size == 0 || l.rec != nil && !l.replaced {
 		return nil
 	}
 	return l.write(l.file, l.wal)
 }
 
-// Changed takes a start that found the database file changed since Keep. The
-// -wal at the path is the old file's unless it changed too.
-func (l *Leftover) Changed(walChanged bool) error {
+// Refused takes a start that ended before it served. changed: the guard
+// found the database file changed, and whether the -wal at the path changed
+// too. Without its word the files are compared with those Keep found.
+func (l *Leftover) Refused(changed, walChanged bool) error {
 	if l.skip || !l.present {
 		return nil
 	}
-	l.lost()
-	var wal FileNumber
-	if !walChanged {
-		wal, _ = fileNumber(l.path + "-wal")
+	wal, _ := fileNumber(l.path + "-wal")
+	if !changed {
+		if now, _ := fileNumber(l.path); !now.isNot(l.file) {
+			return nil
+		}
+		walChanged = !wal.is(l.wal)
 	}
+	if walChanged {
+		wal = FileNumber{}
+	}
+	l.lost(l.file)
 	return l.write(l.file, wal)
 }
 
-// lost notes that the file Keep found was replaced during this start.
-func (l *Leftover) lost() {
-	if l.own != nil {
-		l.relabel(l.file)
-		return
-	}
-	n := l.noticed(l.file)
-	n.NoCopy, n.Empty = true, l.wal == FileNumber{}
-}
-
 // Armed records the files of a database whose change detection is armed:
-// from then until the close SQLite doesn't delete the -wal.
+// from then until the close SQLite doesn't delete the -wal. It also stops
+// offering the copies that name this file.
 func (l *Leftover) Armed() error {
 	if l.skip {
 		return nil
@@ -312,14 +330,21 @@ func (l *Leftover) Armed() error {
 		return err
 	}
 	if l.present && file.isNot(l.file) {
-		l.lost()
+		l.lost(l.file)
+	}
+	// This file is served from here on, so a copy of its log falls behind it.
+	for _, c := range ofKind(l.copies(), copyReplaced) {
+		if c.file.is(file) {
+			os.Rename(c.name, strings.Replace(c.name, "."+copyReplaced+".", "."+copyUnsure+".", 1))
+		}
 	}
 	wal, _ := fileNumber(l.path + "-wal")
 	return l.write(file, wal)
 }
 
 func (l *Leftover) write(file, wal FileNumber) error {
-	if l.notice == nil && l.rec != nil {
+	// An earlier start's notice stands until its file is back.
+	if l.notice == nil && l.rec != nil && l.rec.Notice != nil && !l.rec.Notice.Old.is(file) {
 		l.notice = l.rec.Notice
 	}
 	raw, err := json.Marshal(leftRecord{Database: file, WAL: wal, Start: l.start.UnixNano(), Notice: l.notice})
@@ -440,8 +465,11 @@ func copyTemp(base string) string { return "." + base + ".leftover-" }
 func (l *Leftover) prune() (past bool) {
 	copies := l.copies()
 	crash := ofKind(copies, copyCrash)
+	// Never this start's own, which a clock moved back makes the oldest.
 	for _, c := range crash[:max(0, len(crash)-crashCopies)] {
-		os.Remove(c.name)
+		if c.name != l.own.name {
+			os.Remove(c.name)
+		}
 	}
 	unsure := ofKind(copies, copyUnsure)
 	var files []FileNumber
@@ -452,7 +480,7 @@ func (l *Leftover) prune() (past bool) {
 			continue
 		}
 		past = past || first && c.name == l.own.name
-		if i < len(unsure)-unsureNewest {
+		if i < len(unsure)-unsureNewest && c.name != l.own.name {
 			os.Remove(c.name)
 		}
 	}

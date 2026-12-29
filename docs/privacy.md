@@ -136,7 +136,7 @@ stopped server deletes nothing, and a backup of the folder keeps its own.
 To find every one, in each database's folder:
 
 ```sh
-ls -d *.db.*-wal.*.file-* *.db.new-file.*.file-* .*.db.leftover-*
+find . -maxdepth 1 \( -name '*.db.*-wal.*.file-*' -o -name '*.db.new-file.*.file-*' -o -name '.*.db.leftover-*' \)
 ```
 
 A database not named `*.db` has its own name there instead. Delete them only when

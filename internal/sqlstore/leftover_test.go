@@ -235,7 +235,7 @@ func TestLeftoverOfARefusedStart(t *testing.T) {
 	r.must(l.Opening())
 	r.save()
 	old := r.replace("another database")
-	r.must(l.Changed(false))
+	r.must(l.Refused(true, false))
 	r.wantKept(copyReplaced)
 	if s := r.standing(); s == nil || s.Inode != oldID.Inode {
 		t.Errorf("no notice after the refusal: %+v", s)
@@ -264,7 +264,7 @@ func TestLeftoverOldCopyIsNeverOffered(t *testing.T) {
 	r.must(l.Armed())
 	l, _ = r.keep()
 	r.replace("another database")
-	r.must(l.Changed(false))
+	r.must(l.Refused(true, false))
 	r.serve()
 	if got := r.copiesOf(copyReplaced); len(got) != 0 {
 		t.Errorf("an outdated copy is offered: %+v", got)
@@ -394,8 +394,9 @@ func TestLeftoverSameFileMovedInTwice(t *testing.T) {
 	r.serve()
 	swap(backup, old)
 	r.serve()
-	if a, b := len(r.copiesOf(copyReplaced)), len(r.copiesOf(copyNewFile)); a != 2 || b != 2 {
-		t.Errorf("%d logs and %d new files kept, want 2 and 2", a, b)
+	// The first log stopped being the old file's once that was served again.
+	if a, b := r.copiesOf(copyReplaced), r.copiesOf(copyNewFile); len(a) != 1 || !a[0].start.Equal(r.now) || len(b) != 2 {
+		t.Errorf("kept %v", r.kept())
 	}
 }
 
@@ -599,5 +600,98 @@ func TestLeftoverBesideAnEmptyDatabase(t *testing.T) {
 	}
 	if r.read(r.db+"-wal") == "" {
 		t.Error("the -wal went")
+	}
+}
+
+// Once the replaced file is back and served, a copy of its log falls behind
+// it: it is no longer offered, whatever replaces the file later.
+func TestLeftoverCopyOfAFileServedAgain(t *testing.T) {
+	r := newPairRig(t)
+	r.serve()
+	l, _ := r.keep()
+	r.must(l.Opening())
+	old := r.replace("another database")
+	r.must(l.Refused(true, false))
+	if s := r.standing(); s == nil || !s.Copy {
+		t.Fatalf("after the refusal: %+v", s)
+	}
+	r.must(os.Rename(old, r.db))
+	r.serve()
+	r.must(os.Remove(r.db + "-wal")) // every save is in the file now
+	r.replace("an intended restore")
+	r.serve()
+	if s := r.standing(); s != nil || len(r.copiesOf(copyReplaced)) != 0 || len(r.copiesOf(copyUnsure)) == 0 {
+		t.Errorf("notice %+v, kept %v", s, r.kept())
+	}
+}
+
+// A file replaced after the copies and before that database's own first open,
+// or just after it by a file the start then refuses.
+func TestLeftoverReplacedBeforeItsOwnOpen(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		r := newPairRig(t)
+		r.serve()
+		id := number(t, r.db)
+		l, _ := r.keep()
+		if !before {
+			r.must(l.Opening())
+		}
+		r.replace("another database")
+		if before {
+			r.must(l.Opening())
+		}
+		r.must(l.Refused(false, false))
+		for range 3 { // the notice lasts through later starts
+			r.serve()
+		}
+		c := r.copiesOf(copyReplaced)
+		if s := r.standing(); len(c) == 0 || c[0].file != id || s == nil || s.Inode != id.Inode {
+			t.Errorf("before the open %v: %+v, notice %+v", before, c, s)
+		}
+	}
+}
+
+// With no copy to go by, the record carries the notice through later starts.
+func TestLeftoverNoticeWithoutACopySurvivesRestarts(t *testing.T) {
+	r := newPairRig(t)
+	r.serve()
+	r.put(r.db+"-wal", "")
+	l, _ := r.keep()
+	r.must(l.Opening())
+	r.replace("another database")
+	r.must(l.Armed())
+	for range 3 {
+		r.serve()
+	}
+	if s := r.standing(); s == nil || !s.Empty {
+		t.Errorf("the notice: %+v", s)
+	}
+}
+
+// A clock moved back makes the newest copy look the oldest.
+func TestLeftoverClockMovedBack(t *testing.T) {
+	r := newPairRig(t)
+	for range 4 {
+		r.serve()
+	}
+	r.now = r.now.Add(-24 * time.Hour)
+	l, _ := r.keep()
+	if l.own == nil || r.read(l.own.name) != r.read(r.db+"-wal") {
+		t.Error("the copy just made went")
+	}
+}
+
+// A log already copied as an ordinary crash's is kept longer once the server
+// can't tell.
+func TestLeftoverCrashCopyBecomesUnsure(t *testing.T) {
+	r := newPairRig(t)
+	r.serve()
+	id := number(t, r.db)
+	r.keep()
+	r.must(os.Remove(r.record))
+	r.keep()
+	r.wantKept(copyUnsure)
+	if c := r.copiesOf(copyUnsure)[0]; c.file != id {
+		t.Errorf("named for %+v", c.file)
 	}
 }

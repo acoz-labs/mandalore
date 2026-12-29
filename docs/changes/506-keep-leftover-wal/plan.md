@@ -130,7 +130,11 @@ when it changes between a start's check and arming, whether or not that start is
 - **At 5 `replaced` copies** no further one is made, and the notice says so.
 - **Why not a plain limit:** after 13 starts that served, saved and were killed, the first
   copy still gave 9 of 9 and the newest 0 (measured, with a limit that keeps the first).
-- **Expiry** runs at every start and in a daily upkeep task, so a server that runs for months
+- **Once a replaced file is back and served,** its `replaced` copies become `unsure`: they fall
+  behind it, and offered at a later replacement they would hide saves (9 of 29 in a test).
+- **A file replaced after the copies and before that database's own first open** counts as
+  replaced too, also when the start then fails for a reason of the new file's own.
+- **Expiry** runs at every start and in an hourly upkeep task, so a server that runs for months
   removes its copies too.
 - **How reliable:** 0 false alarms in the reviewer's 520 crash-left `-wal` files and 0 in
   439 of mine. It recognised 383 of 425 older copies; in the other 42 the `-wal`
@@ -173,7 +177,9 @@ running `upkeep changes`, `server status`, `adopt list`, `signet check` or
 - **To use the old file,** find its log: the `-wal` that moved with it; else the newest
   `replaced` copy with its number; else the `-wal` that was at the path. On copies, compare
   the old file alone with the old file plus that log. Use the one that passes the integrity
-  check and has the later saves; if both show the same, the old file alone. If there is no such log, the old file goes back alone.
+  check and has the later saves; if both show the same, the old file alone.
+  For `server.db`, the pair whenever it passes the check, as a revoked client is a deleted
+  row. If there is no such log, the old file goes back alone.
 - **To use the new file,** copy its copy to the path, alone. Copied, not moved, so the good
   one stays.
 
@@ -195,7 +201,8 @@ Mode, space check, 30 days and "a failed copy doesn't stop the start" are as for
 
 - **One copy per replacement**, made after the `-wal`'s so that it can't use up its space.
   Its own inode and birth time are in the name, and applying a `-wal` changes neither. A
-  start that finds such a copy, made after the record was last written, makes no other. So a damaged file is never copied after the good one, and the first copy is never
+  start that finds such a copy, made after the record was last written, makes no other. So
+  a damaged file is never copied after the good one, and the first copy is never
   overwritten. The record names the new file from then on, so later crashes are ordinary;
   the notice still stands.
 - **If the record can't be written,** that copy still shows the next start that the file isn't

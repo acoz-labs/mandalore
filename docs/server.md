@@ -1825,15 +1825,19 @@ aside with its `-wal` and `-shm`. Then:
 - **To use the replaced file**, find its log: the `-wal` that moved with it, or else
   the newest `replaced-wal` copy with its number, or else the `-wal` that was at the
   path. On copies, compare the file alone with the file plus that log, using [the
-  commands above](#a-start-refused-because-a-databases-files-changed). Use the pair
-  if it passes the integrity check and shows more. If both show the same, or there is
-  no such log, put the file back alone.
+  commands above](#a-start-refused-because-a-databases-files-changed). For
+  `signet.db`, use the pair if it passes the integrity check and shows more. If both
+  show the same, use the file alone. For `server.db`, use the pair whenever it passes
+  the integrity check, even if it shows less: the log may hold a client you revoked.
+  With no such log, put the file back alone.
 - **To use the new file**, copy (don't move) its `new-file` copy to the path, alone.
   That is exactly the file as it was before the start.
 
 **A copy goes only with the replaced file.** Beside any other file, the one in use
 included, it can hide later saves, and the integrity check still says ok. Never use
-a `crash-wal` copy this way: it can be older than saves the file already has.
+a `crash-wal` or `unsure-wal` copy this way: it can be older than saves the file
+already has. That is why a `replaced-wal` becomes an `unsure-wal` once its file is
+back and served.
 
 What the copies don't cover:
 
@@ -1842,7 +1846,8 @@ What the copies don't cover:
 - A file written over in place (`cp` onto it). The server takes that for an ordinary
   crash.
 - A file replaced before this version's first start, or on a filesystem with no birth
-  times. The log is kept as `unsure-wal`, but nothing warns you.
+  times. The log is kept as `unsure-wal`, but nothing warns you. If you know that
+  happened, that copy is the replaced file's log: compare it with that file as above.
 
 The warning ends when the replaced file is back, or its copies are moved away or
 expire: at the next hourly check, or at a start. With no log to copy it ends after 7
