@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/backup"
@@ -43,12 +44,16 @@ type BackupStatus struct {
 // from upkeep.db. It changes nothing and touches no destination; before the
 // server's first start with a backup there is no backup state.
 //
+// It checks every database it opens before it reports: if a -wal beside one
+// isn't its own, or one was replaced, it refuses as a whole and names each.
+// w gets a warning for each it can't be sure of.
+//
 // Beside a running server it opens no database the server reported changed
 // files for, and none whose WAL or database file is missing: an open makes
 // a new WAL, which would hide the problem, or fails without saying why
 // (#451). It reports those as failing database files
 // rows instead.
-func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
+func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -61,30 +66,55 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 		is := func(f liveFinding) bool { return f.Role == role }
 		return slices.ContainsFunc(h.missing, is) || slices.ContainsFunc(h.found, is)
 	}
+	var refused []string
+	var failed error
+	fail := func(err error, instead string) {
+		if errors.Is(err, sqlstore.ErrLogRefused) {
+			refused = append(refused, reportText(err, instead).Error())
+		} else if failed == nil {
+			failed = reportText(err, instead)
+		}
+	}
+	stores := map[string]*memory.Store{}
+	defer func() {
+		for _, s := range stores {
+			s.Close()
+		}
+	}()
 	for _, sc := range c.Signets {
 		if held(sc.Slug, roleSignet) {
 			continue
 		}
-		store, err := memory.OpenDB(sc.Database, memory.DBOptions{ReadOnly: true})
+		store, log, err := c.openReport(sc)
 		if err != nil {
-			return nil, fmt.Errorf("signet %s: database unreadable", sc.Slug)
+			fail(err, "signet "+sc.Slug+": database unreadable")
+			continue
 		}
-		id := store.Signet.ID
-		store.Close()
-		if id != sc.SignetID {
-			return nil, fmt.Errorf("signet %s: database holds another signet", sc.Slug)
+		stores[sc.Slug] = store
+		w.Add(log)
+		if store.Signet.ID != sc.SignetID {
+			fail(nil, "signet "+sc.Slug+": database holds another signet")
 		}
 	}
 	var db *serverdb.Store
 	if held(serverdb.HealthScopeServer, roleUpkeep) {
 		// Its backup state and health would be stale; the row says why.
 	} else if _, err := os.Lstat(c.UpkeepDB()); err == nil {
-		if db, err = serverdb.OpenReadOnly(ctx, c.UpkeepDB()); err != nil {
-			return nil, errors.New("backup state unreadable")
+		var log sqlstore.Log
+		if db, log, err = serverdb.OpenReport(ctx, c.UpkeepDB(), "upkeep.db", c.leftRecord(roleUpkeep)); err != nil {
+			fail(err, "backup state unreadable")
+		} else {
+			defer db.Close()
+			w.Add(log)
 		}
-		defer db.Close()
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, errors.New("backup state unreadable")
+		fail(nil, "backup state unreadable")
+	}
+	if len(refused) > 0 {
+		return nil, errors.New(strings.Join(refused, " "))
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	var health []serverdb.HealthRow
 	if db != nil {
@@ -121,7 +151,7 @@ func Status(ctx context.Context, c Config) ([]SignetStatus, error) {
 			st.Health = append(st.Health, h.row(st.Slug, at))
 		}
 		if i < len(c.Signets) && !held(st.Slug, roleSignet) {
-			adopt, err := AdoptList(c, c.Signets[i].Slug)
+			adopt, err := adoptList(c.Signets[i], stores[st.Slug])
 			if err != nil {
 				return nil, fmt.Errorf("signet %s: adoption sources unreadable", st.Slug)
 			}

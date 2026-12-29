@@ -1240,7 +1240,7 @@ func shippedSaves(t *testing.T, c Config, name string, n int) shippedSet {
 		t.Fatal(err)
 	}
 	eventually(t, 20*time.Second, "every destination is current", func() bool {
-		st, err := Status(context.Background(), c)
+		st, err := Status(context.Background(), c, nil)
 		return err == nil && len(st[0].Backup) == 1 && st[0].Backup[0].State == "shipped"
 	})
 	session.Close()

@@ -261,7 +261,7 @@ func TestRoleChangeAppliesOnTheNextRequest(t *testing.T) {
 		t.Fatal("an agent without memory_save")
 	}
 	okResult(t, session, "memory_save", saveArgs("role-request-0000001", "Saved as an agent"))
-	clients, err := Clients(e.config)
+	clients, err := Clients(e.config, nil)
 	if err != nil || len(clients) != 1 || clients[0].Role != RoleAgent {
 		t.Fatalf("clients: %+v %v", clients, err)
 	}
@@ -276,7 +276,7 @@ func TestRoleChangeAppliesOnTheNextRequest(t *testing.T) {
 	if _, err := session.CallTool(context.Background(), &sdk.CallToolParams{Name: "memory_save", Arguments: saveArgs("role-request-0000002", "Must not save")}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
 		t.Errorf("the droid saved: %v", err)
 	}
-	if clients, _ := Clients(e.config); clients[0].Role != RoleDroid {
+	if clients, _ := Clients(e.config, nil); clients[0].Role != RoleDroid {
 		t.Errorf("listed role %s", clients[0].Role)
 	}
 	if err := SetInstallationRole(e.config, installation, RoleAgent); err != nil {

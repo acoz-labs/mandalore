@@ -87,6 +87,9 @@ type Manifest struct {
 	Files   []File   `json:"files"`
 	Blobs   int      `json:"blobs"`
 	LeftOut []string `json:"left_out"`
+	// Warnings say why the export may not be what the signet's owner
+	// expects; import ignores them.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Table is one exported table: its file, row count and columns.
@@ -184,18 +187,23 @@ func columns(ctx context.Context, q *sql.Tx, table string) ([]Column, error) {
 // It stages the entries in a private folder it creates in stageDir, which
 // should be beside the archive, and removes it.
 func Export(ctx context.Context, path string, out io.Writer, stageDir string) (Manifest, error) {
-	var m Manifest
 	db, err := signetdb.OpenReadOnly(ctx, path, signetdb.Options{})
 	if err != nil {
-		return m, err
+		return Manifest{}, err
 	}
 	defer db.Close()
+	return ExportStore(ctx, db, out, stageDir, nil)
+}
+
+// ExportStore is Export for an open signet, with warnings for the manifest.
+func ExportStore(ctx context.Context, db *signetdb.Store, out io.Writer, stageDir string, warnings []string) (Manifest, error) {
+	var m Manifest
 	tx, err := db.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return m, err
 	}
 	defer tx.Rollback()
-	m = Manifest{Format: Format, FormatVersion: FormatVersion, Tables: map[string]Table{}, ExportedAt: time.Now().UTC().Format(time.RFC3339)}
+	m = Manifest{Format: Format, FormatVersion: FormatVersion, Tables: map[string]Table{}, ExportedAt: time.Now().UTC().Format(time.RFC3339), Warnings: warnings}
 	for k := range LeftOut {
 		m.LeftOut = append(m.LeftOut, k)
 	}

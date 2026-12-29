@@ -81,7 +81,8 @@ configure each signet's database". A 2.x binary refuses unknown fields, so it
 can't read a 3.0 configuration either: check a staged one with the 3.0 binary.
 `mandalore server status --config FILE` loads and validates it, opens each
 signet's `database` read-only and checks its `signet_id`, without serving and
-without changing anything.
+without changing a database file ([what these commands leave
+alone](#commands-that-only-report)).
 
 One signet serves at `/mcp`. Several serve at `/s/<slug>/mcp`. Each signet has
 its own database, memory service, backup stream and client authenticator; a
@@ -1472,8 +1473,9 @@ so:
   - Linux: `sudo ls -l /proc/PID/fd`, and look for `.db-wal (deleted)`.
   - Without `sudo` these miss what another account runs. In a container,
     run them inside it, with the PID it shows there.
-  - Check before running `mandalore server status`, which makes a new
-    `-wal` file, so a missing one no longer shows in the folder.
+  - Check before running `mandalore server status` or another command that
+    reads the database: it can make a new, empty `-wal`, so a missing one no
+    longer shows in the folder.
 - **If the server holds a deleted WAL,** follow [A deleted or replaced
   write-ahead log](#a-deleted-or-replaced-write-ahead-log).
 
@@ -1693,9 +1695,9 @@ started:
    database. Then copy every file somewhere safe: the database, its `-wal` and
    `-shm`, any moved or replaced file, any pre-upgrade copy (`*.pre-v*`) and the
    [copies the start kept](#a-database-replaced-beside-its-old-write-ahead-log)
-   (`*.replaced-wal.*`, `*.new-file.*`). Do it before you run `server status`,
-   `upkeep changes`, `adopt list`, `signet check` or `signet export`, which open
-   the databases ([#514](https://github.com/acoz-labs/mandalore/issues/514)).
+   (`*.replaced-wal.*`, `*.new-file.*`). [Commands that only
+   report](#commands-that-only-report) change none of them, but the next start
+   does.
 2. **Compare before you choose.** A backup holds only what had shipped, and an
    old file without its `-wal` lacks the saves that were only there. Restore the
    backup, if you have one, to a new folder with `mandalore backup restore`
@@ -1738,7 +1740,10 @@ started:
      more, that doesn't prove the `-wal` is right, so the rules above still decide.
 4. **To use the restored file or the pre-upgrade copy**, move the file at the path
    and any leftover `-wal` and `-shm` aside, never deleting them: a leftover
-   `-wal` isn't this file's. Then put the file at the path.
+   `-wal` isn't this file's. Then put the file at the path. The same goes for any
+   restore you choose to do: stop the service and copy all three files first, then
+   move the old `-wal` and `-shm` aside. (If a command's warning sent you to [Before
+   a start](#before-a-start-whose-write-ahead-log-is-it), move nothing.)
 5. **For `server.db`, check who has access.** An older one (the old file without
    its `-wal`, a backup or a pre-upgrade copy) can bring back a client or passkey
    that was revoked later, access that was narrowed later, and an owner's browser
@@ -1794,6 +1799,30 @@ no copy; one you find was made by another start, perhaps a later one on the new
 file. The old file's `-wal` is normally still at the path then, but not always: the
 next start on the new file uses it up, and so can a file replaced in the instant the
 server opens it. The start's copy still has every save made before that start began.
+
+### Before a start: whose write-ahead log is it
+
+A command sent you here because it can't show that a leftover write-ahead log belongs
+to the database beside it, or because one of them is damaged. The newest saves may be
+only in that log.
+
+1. **Stop the service,** so that nothing starts the server again; killing the server
+   isn't enough.
+   - launchd: `launchctl bootout gui/$(id -u)/dev.acoz.mandalore.server`, or its own
+     label.
+   - systemd: `sudo systemctl stop NAME`, or `systemctl --user stop NAME`.
+   - Docker: `docker stop --timeout 60 NAME`.
+
+   Don't restart the machine or log out: that can start it again. Check that no server
+   runs: `pgrep -fl ' serve( |$)'` lists none, and `sudo lsof` on the database, its
+   `-wal` and its `-shm` lists nothing.
+2. **Copy the database, its `-wal` and its `-shm`** to a new folder. Leave the originals
+   where they are. Don't move, delete or restore anything, and don't start the server.
+3. **Ask for help** in an [issue](https://github.com/acoz-labs/mandalore/issues). Give
+   the command's message, the output of `mandalore --version`, and whether the file was
+   replaced or restored since the server last ran. Issues are public: leave out signet
+   names, paths and hostnames, and never post the database files or the log. They hold
+   the signet's contents and access data.
 
 ### A database replaced beside its old write-ahead log
 
@@ -2539,10 +2568,68 @@ docker run -d --name mandalore --restart unless-stopped --read-only --tmpfs /tmp
 in throwaway volumes: the health check, `/healthz`, MCP `tools/list` through
 `loopback-trust` via `docker exec`, a non-root UID and a read-only `/config`.
 
+## Commands that only report
+
+These commands never change a database file or a `-wal` that has content, and never
+create or upgrade a database, whether or not a server runs:
+
+- `server status` (each `signet.db`, and `upkeep.db`), `server clients list`
+  (`server.db`), `adopt list` and `upkeep changes`;
+- `call` with an operation that only reads;
+- `signet check`, `signet export`, `eval --signet`, `eval replay` and `migrate verify`.
+
+`backup drill` treats the live `signet.db` the same way, but writes its result to
+`upkeep.db`, and can write that file's leftover `-wal` into it.
+
+**An empty `-wal` and a `-shm` may appear or change** beside a database they read.
+Neither holds a save. In a folder a command can't write to, or on a full disk, it may
+fail and ask for a copy in another folder; it changes nothing then either.
+
+**After a crash or a kill,** the newest saves can be only in the `-wal`. With no server
+running, a command reads them too, but first checks whether that log belongs to the
+file beside it:
+
+- **It belongs:** the result includes the log, with no warning.
+- **It belongs to another file, or the database file was replaced:** the command
+  refuses, reports nothing and exits nonzero. `server status` checks every database
+  first, then names each one it refuses.
+- **The command can't tell, or can't read the whole log:** it reports and exits 0, with a
+  warning on stderr and in the JSON's [`warnings`](interface.md#warnings). Commands given
+  only a file's path always warn beside such a log, since the server's record of its files
+  is found through the configuration. The other commands can warn too after a kill during a
+  stop, as the stop copies the log into the file: the file is then whole only with its log.
+
+[Before a start](#before-a-start-whose-write-ahead-log-is-it) says what to do when a
+message sends you there. Two warnings don't always mean lost saves. One says that the end
+of the log can't be read: a crash in the middle of a save leaves it so, and so does a
+large save that was rolled back. The other says that the log is damaged: a kill in the
+middle of a save can rarely leave it so, and a power cut can leave the pages of a save
+that never completed out of order.
+
+An older schema is refused: start the server on this version, which upgrades it and
+keeps a copy first.
+
+What these checks don't see:
+
+- `server status` never opens `server.db`, so a clean status says nothing about that
+  file's log. `server clients list` checks it.
+- A copy put back with `cp` onto the old file keeps its file number. For `server.db` and
+  `upkeep.db` it always passes as the old file. For `signet.db` it is refused when it
+  lacks a save, but passes when it lacks only adopted items, the server's own upkeep, or
+  part of what one write made.
+- A log cut exactly between two saves looks whole.
+- An empty file put at the path in the instant between the check and SQLite's open makes
+  SQLite delete the `-wal`.
+- A server in a virtual machine, such as Docker on macOS, doesn't show, and neither do the
+  arguments of another user's server. The commands then check the log as if none ran, and
+  may warn needlessly.
+- A program run as `NAME serve` that has the database open counts as a server.
+
 ## Admin commands
 
 The admin commands read and write `server.db`; a running server sees their
-changes on its next request.
+changes on its next request. `server status` and `server clients list` [only
+report](#commands-that-only-report).
 
 - `mandalore server status --config FILE` validates the configuration and
   checks that each signet's `database` holds its `signet_id`, then reports, for each signet and for `server`, its backup stream at each

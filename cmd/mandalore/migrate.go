@@ -9,12 +9,13 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/migrate2x"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // runMigrate3 is `mandalore migrate`: the 2.x → 3.0 migration
 // (docs/design/3.0/09-migration.md). An unknown subcommand is invalid
 // input, as under the 2.x command groups.
-func runMigrate3(ctx context.Context, args []string, out io.Writer) int {
+func runMigrate3(ctx context.Context, args []string, out, errout io.Writer) int {
 	if len(args) == 0 {
 		return bad(out, "migrate requires from-2x or verify")
 	}
@@ -46,16 +47,17 @@ func runMigrate3(ctx context.Context, args []string, out io.Writer) int {
 		if len(args) != 2 || args[1] == "" || args[1][0] == '-' {
 			return bad(out, "migrate verify requires one target directory")
 		}
-		results, ok, err := migrate2x.Verify(ctx, args[1])
+		var warnings sqlstore.Warnings
+		results, ok, err := migrate2x.Verify(ctx, args[1], &warnings)
 		if err != nil {
-			return emit(out, api.Failure("migration.unreadable", err.Error(), false))
+			return report(out, errout, warnings, api.Failure("migration.unreadable", err.Error(), false))
 		}
 		if !ok {
 			failed := api.Failure("migration.verify_failed", "A migrated signet failed verification; see result.", false)
 			failed.Result = results
-			return emit(out, failed)
+			return report(out, errout, warnings, failed)
 		}
-		return emit(out, api.Success(results))
+		return report(out, errout, warnings, api.Success(results))
 	}
 	return bad(out, "unknown migrate subcommand; use from-2x or verify")
 }

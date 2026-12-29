@@ -42,7 +42,7 @@ func TestAtomicDirectoryPublicationNeverReplacesTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := renameNewDirectory(from, to); err == nil {
+	if err := RenameNew(from, to); err == nil {
 		t.Fatal("replaced an existing empty directory")
 	}
 	for _, dir := range []string{from, to} {

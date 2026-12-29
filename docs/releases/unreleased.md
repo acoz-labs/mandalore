@@ -167,3 +167,21 @@ stays so, whichever `signet.db` is in place.
   client with `client.unenrolled`; one save on this version completes it.
 
 No schema changes, and older versions read a device put back.
+
+## Commands that only report no longer change a database
+
+`upkeep changes` used to upgrade a signet with an older schema, one way, and to
+write a leftover `-wal` into the file
+([#514](https://github.com/acoz-labs/mandalore/issues/514)). Now it refuses an
+older signet and tells you to start the server, which upgrades it. `server
+clients list` no longer creates or upgrades `server.db`. If a script relied on
+either command to upgrade a database, start the server instead.
+
+After a crash, these commands may warn that they can't tell whose `-wal` they
+read, or that it is damaged, and commands given only a file's path always warn
+beside one. They refuse when the `-wal` belongs to another file, or the
+database file was replaced. `signet export` also writes no archive when it read
+such a `-wal` and the signet fails `signet check`; it used to write one that
+import refuses. `eval replay` now needs a folder it can write to, or a copy
+of the signet in one, as the other commands do. [Which commands, and what they don't
+see](../server.md#commands-that-only-report).

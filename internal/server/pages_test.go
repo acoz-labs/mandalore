@@ -11,6 +11,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb/signettest"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
@@ -90,6 +91,7 @@ func TestRevokedSessionIsRefused(t *testing.T) {
 // Stored files: the four raster types inline by their own bytes; anything
 // else, SVG included, is a download; every response is inert.
 func TestBlobDownloads(t *testing.T) {
+	signettest.PlantsWrites(t)
 	sig := testfixture.NewServerSignet(t, "pageblobs")
 	e := startOAuth(t, sig)
 	e.enrollOwner(t)

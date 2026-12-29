@@ -20,6 +20,7 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/serverdb"
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb/signettest"
 	"github.com/acoz-labs/mandalore/internal/testfixture"
 )
 
@@ -200,6 +201,7 @@ func TestToolSurfaceHasNoCanvas(t *testing.T) {
 // failures (stage A attack, M3), and a blob sweep runs over the board
 // images the upgrade left.
 func TestServerStartsOnA3xSignetWithPucks(t *testing.T) {
+	signettest.PlantsWrites(t)
 	gz, err := os.Open("../signetdb/testdata/v3.8.0-pucks/signet.db.gz")
 	if err != nil {
 		t.Fatal(err)

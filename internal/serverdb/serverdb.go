@@ -242,6 +242,16 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return &Store{DB: db}, nil
 }
 
+// OpenWithoutUpgrade opens an existing server.db or upkeep.db as Open does,
+// but refuses an older schema (sqlstore.ErrOlderSchema).
+func OpenWithoutUpgrade(ctx context.Context, path string) (*Store, error) {
+	db, err := sqlstore.OpenWithoutUpgrade(ctx, path, Kind)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{DB: db}, nil
+}
+
 // OpenReadOnly opens an existing server.db for reading only; it changes
 // nothing, and an older schema is refused rather than upgraded.
 func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
@@ -250,6 +260,17 @@ func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 		return nil, err
 	}
 	return &Store{DB: db}, nil
+}
+
+// OpenReport opens server.db or upkeep.db for a command that only reports
+// (sqlstore.OpenReport): name is the file in messages, record the server's
+// record of its files.
+func OpenReport(ctx context.Context, path, name, record string) (*Store, sqlstore.Log, error) {
+	db, log, err := sqlstore.OpenReport(ctx, path, Kind, sqlstore.Report{Name: name, Record: record})
+	if err != nil {
+		return nil, log, err
+	}
+	return &Store{DB: db}, log, nil
 }
 
 // Close closes the store.

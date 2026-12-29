@@ -643,7 +643,6 @@ func lockOut(path string) (unlock func(), busy bool) {
 	if err != nil {
 		return func() {}, false
 	}
-	const firstOpener = 128 // UNIX_SHM_DMS in SQLite's os_unix.c
 	lock := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart, Start: firstOpener, Len: 1}
 	err = unix.FcntlFlock(shm.Fd(), unix.F_SETLK, &lock)
 	return func() { shm.Close() }, errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EACCES)

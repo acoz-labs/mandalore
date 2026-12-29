@@ -191,6 +191,9 @@ func TestEvalWithAnEmbedder(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv(asProgram) != "" {
+		main() // this process stands for the installed program (report_test.go)
+	}
 	code := m.Run()
 	embedtest.Cleanup()
 	os.Exit(code)

@@ -348,6 +348,8 @@ func leaveOnlyAWALDeletingClients(t *testing.T, path string) {
 	}
 }
 
+// treeDigest hashes a folder's files. As in dirState, a -shm and an empty
+// -wal, which any read-only reader leaves (#514), don't count.
 func treeDigest(t *testing.T, root string) map[string][32]byte {
 	t.Helper()
 	result := make(map[string][32]byte)
@@ -361,6 +363,9 @@ func treeDigest(t *testing.T, root string) map[string][32]byte {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		if strings.HasSuffix(path, "-shm") || strings.HasSuffix(path, "-wal") && len(data) == 0 {
+			return nil
 		}
 		result[path] = sha256.Sum256(data)
 		return nil

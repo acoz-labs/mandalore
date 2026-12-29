@@ -188,7 +188,7 @@ func TestMigratedFoundlingsSync(t *testing.T) {
 	}
 	// migrate verify still compares a source the migration paused, in
 	// every field but its state.
-	if _, ok, err := migrate2x.Verify(ctx, to); err != nil || !ok {
+	if _, ok, err := migrate2x.Verify(ctx, to, nil); err != nil || !ok {
 		t.Fatalf("migrate verify after the pauses: %v", err)
 	}
 	raw30, err := sql.Open("sqlite", "file:"+path)
@@ -199,7 +199,7 @@ func TestMigratedFoundlingsSync(t *testing.T) {
 	if _, err := raw30.Exec("UPDATE adoption_sources SET locator = 'https://elsewhere.example.com/x.git' WHERE source_id = ?", gitUnserved); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := migrate2x.Verify(ctx, to); ok {
+	if _, ok, _ := migrate2x.Verify(ctx, to, nil); ok {
 		t.Fatal("migrate verify missed a changed locator on a paused source")
 	}
 	if _, err := raw30.Exec("UPDATE adoption_sources SET locator = 'https://git.example.com/docs-unserved.git' WHERE source_id = ?", gitUnserved); err != nil {
@@ -222,7 +222,7 @@ func TestMigratedFoundlingsSync(t *testing.T) {
 		t.Fatal("the recorder saw no fetch of the resumed sources")
 	}
 	// The migration still verifies, its 2.x registrations compared.
-	v, ok, err := migrate2x.Verify(ctx, to)
+	v, ok, err := migrate2x.Verify(ctx, to, nil)
 	if err != nil || !ok {
 		t.Fatalf("migrate verify: %+v %v", v, err)
 	}

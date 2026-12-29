@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/acoz-labs/mandalore/internal/signetdb"
+	"github.com/acoz-labs/mandalore/internal/signetdb/signettest"
 )
 
 // ---- helpers --------------------------------------------------------------
@@ -27,7 +28,10 @@ func newDB(t *testing.T, signetID string) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() {
+		s.Close()
+		signettest.EveryWriteHasRows(t, s.Root)
+	})
 	return s
 }
 

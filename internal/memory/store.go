@@ -128,7 +128,7 @@ func Create(root, name, deviceID, label string) (*Store, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
-	if err := renameNewDirectory(staging, abs); err != nil {
+	if err := RenameNew(staging, abs); err != nil {
 		return nil, err
 	}
 	s.Root = abs

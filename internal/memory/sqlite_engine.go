@@ -193,18 +193,8 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 	}
 	// The server refuses a signet whose latest migration isn't verified
 	// (docs/design/3.0/01-data-model.md, migrations).
-	_, state, migrated, err := s.db.db.LatestMigration(bg)
-	if err == nil && !migrated {
-		// A migrated signet whose migration was never recorded.
-		if origin, merr := s.db.db.Meta(bg, "origin"); merr == nil && origin == signetdb.OriginMigration {
-			state, migrated = "unrecorded", true
-		}
-	}
-	if err != nil || migrated && state != signetdb.MigrationVerified {
+	if err := s.migrationVerified(); err != nil {
 		s.Close()
-		if err == nil {
-			err = fmt.Errorf("%w: it is %s; rerun or verify it first", ErrMigrationNotVerified, state)
-		}
 		return nil, err
 	}
 	// A signet written before the search index existed, or whose index
@@ -223,6 +213,38 @@ func OpenServiceDB(path string, author Authorship, o DBOptions) (*Service, error
 		return nil, errors.New("invalid machine-local state directory")
 	}
 	return &Service{store: s, author: author}, nil
+}
+
+// migrationVerified refuses a signet whose latest migration isn't verified.
+func (s *Store) migrationVerified() error {
+	_, state, migrated, err := s.db.db.LatestMigration(bg)
+	if err == nil && !migrated {
+		// A migrated signet whose migration was never recorded.
+		if origin, merr := s.db.db.Meta(bg, "origin"); merr == nil && origin == signetdb.OriginMigration {
+			state, migrated = "unrecorded", true
+		}
+	}
+	if err == nil && migrated && state != signetdb.MigrationVerified {
+		err = fmt.Errorf("%w: it is %s; rerun or verify it first", ErrMigrationNotVerified, state)
+	}
+	return err
+}
+
+// ReportService is a service that only reads s, an open signet
+// (OpenReportDB). Unlike OpenServiceDB it leaves a stale search index as it
+// is (IndexStale) and creates no LocalDir. author may be empty.
+func ReportService(s *Store, author Authorship) *Service { return &Service{store: s, author: author} }
+
+// CheckMigration refuses a signet whose latest migration isn't verified,
+// as a server does.
+func (s *Service) CheckMigration() error { return s.store.migrationVerified() }
+
+// IndexStale reports whether the search index differs from the one history
+// derives. Damage inside SQLite's own search table doesn't show: that check
+// needs to write.
+func (s *Service) IndexStale() (bool, error) {
+	diffs, err := readTx(s.store.db, func(q querier) ([]string, error) { return searchindex.Check(bg, q) })
+	return len(diffs) > 0, err
 }
 
 // OpenReadOnlyServiceDB opens a SQLite signet for reads with no author, for

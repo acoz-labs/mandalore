@@ -175,7 +175,7 @@ func TestMigrationVerifiesAndLeavesTheSourceUntouched(t *testing.T) {
 			if report, err := memory.CheckDB(db); err != nil || !report.OK() {
 				t.Fatalf("check: %+v %v", report, err)
 			}
-			results, ok, err := Verify(ctx, to)
+			results, ok, err := Verify(ctx, to, nil)
 			if err != nil || !ok || len(results) != 1 || results[0].State != signetdb.MigrationVerified {
 				t.Fatalf("verify: %+v %v %v", results, ok, err)
 			}
@@ -404,7 +404,7 @@ func TestSecondSignetAddsItsDevicesOnly(t *testing.T) {
 			t.Errorf("%s client devices: %d", slug, n)
 		}
 	}
-	if results, ok, err := Verify(ctx, to); err != nil || !ok || len(results) != 2 {
+	if results, ok, err := Verify(ctx, to, nil); err != nil || !ok || len(results) != 2 {
 		t.Fatalf("verify both: %+v %v %v", results, ok, err)
 	}
 }
@@ -445,7 +445,7 @@ func TestVerifyWithoutTheCheckoutAndAfterTampering(t *testing.T) {
 	if err := os.RemoveAll(srv.Signets["primary"].Root); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := Verify(ctx, to); err != nil || !ok {
+	if _, ok, err := Verify(ctx, to, nil); err != nil || !ok {
 		t.Fatalf("verify without the checkout: %v %v", ok, err)
 	}
 	raw, err := sql.Open("sqlite", "file:"+SignetPath(to, "primary"))
@@ -456,7 +456,7 @@ func TestVerifyWithoutTheCheckoutAndAfterTampering(t *testing.T) {
 	if _, err := raw.Exec("DROP TRIGGER journal_entries_no_update; UPDATE journal_entries SET summary = 'tampered'"); err != nil {
 		t.Fatal(err)
 	}
-	results, ok, err := Verify(ctx, to)
+	results, ok, err := Verify(ctx, to, nil)
 	if err != nil || ok || len(results[0].Receipt.SampleMismatches) == 0 {
 		t.Fatalf("tampering not found: %+v %v %v", results, ok, err)
 	}
@@ -581,7 +581,7 @@ func TestVerifyFindsChangedObjectsOfEveryType(t *testing.T) {
 				t.Fatal(err)
 			}
 			raw.Close()
-			results, ok, err := Verify(ctx, copyDir)
+			results, ok, err := Verify(ctx, copyDir, nil)
 			if err != nil || ok || len(results[0].Receipt.ContentMismatches) == 0 {
 				t.Fatalf("%s not found: %+v %v %v", change, results, ok, err)
 			}
@@ -657,7 +657,7 @@ func TestVerifyValidatesTheMigratedGraph(t *testing.T) {
 	if _, err := FromTwoX(ctx, options(srv, "primary", copyDir)); err != nil {
 		t.Fatal(err)
 	}
-	results, ok, err := Verify(ctx, copyDir)
+	results, ok, err := Verify(ctx, copyDir, nil)
 	if err != nil || !ok || !results[0].Receipt.GraphValid {
 		t.Fatalf("a clean migration: %+v %v %v", results, ok, err)
 	}
@@ -671,7 +671,7 @@ func TestVerifyValidatesTheMigratedGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw.Close()
-	results, ok, err = Verify(ctx, copyDir)
+	results, ok, err = Verify(ctx, copyDir, nil)
 	if err != nil || ok || results[0].Receipt.GraphValid {
 		t.Fatalf("a graph fault passed verification: %+v %v %v", results, ok, err)
 	}

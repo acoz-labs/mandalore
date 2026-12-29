@@ -431,8 +431,12 @@ func RevertJob(c Config, slug, jobID string) ([]droid.Reverted, error) {
 
 // JobChanges lists the droid's changes in one signet since a time
 // (`mandalore upkeep changes`), every page.
-func JobChanges(c Config, slug string, since time.Time) ([]droid.Change, error) {
-	m, err := ownerService(c, slug)
+func JobChanges(c Config, slug string, since time.Time, w *sqlstore.Warnings) ([]droid.Change, error) {
+	sc, err := signetFor(c, slug)
+	if err != nil {
+		return nil, err
+	}
+	m, _, err := reportService(c, sc, w)
 	if err != nil {
 		return nil, err
 	}

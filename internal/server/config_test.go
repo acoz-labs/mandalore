@@ -153,7 +153,7 @@ func TestLoadConfigRefusesA2xConfiguration(t *testing.T) {
 // server's first start it creates no server.db.
 func TestStatusChangesNothing(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
-	st, err := Status(context.Background(), c)
+	st, err := Status(context.Background(), c, nil)
 	if err != nil || len(st) != 2 || st[0].Slug != "a" || st[1].Slug != "server" || len(st[0].Backup) != 0 {
 		t.Fatalf("status %+v: %v", st, err)
 	}

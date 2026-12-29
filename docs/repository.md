@@ -985,6 +985,20 @@ Document any required deviation in `docs/development.md`.
   recorded from an earlier commit needs fixed record times, as a saved time
   drops trailing zeros and changes an answer's size from run to run
   (`TestPrimeTextKeepsWhatMainShows`).
+- A command that only reports opens databases through `sqlstore`'s report open
+  (`internal/sqlstore/report.go`), never `Open`, and joins `reportCommands` in
+  `cmd/mandalore/report_test.go`; `TestEveryCommandIsPlaced` fails until a new command is
+  placed. Only commands use that open, never the server: its lookup opens and closes the
+  `-shm`, which would drop the server's locks (#450, #514).
+- A new kind of write must leave a row it made, or join the exceptions of
+  `signetdb.RowlessWrites`; otherwise reporting commands refuse a healthy signet beside its
+  own `-wal`. The shared signet fixtures run `signettest.EveryWriteHasRows` as they close; a
+  test that inserts such writes itself calls `signettest.PlantsWrites` (#514).
+- A comparison of a file before and after a read leaves out its change time: on Linux,
+  SQLite run as root sets the owner of the `-wal` on each open, which moves it (#514).
+- SQLite ignores a whole `-wal` whose header is damaged, and every frame after one it can't
+  use, without an error, and its integrity check says ok. Compare the header's checksum and
+  read on to the end of the file to know (`readLog`, #514).
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a
   job at once after a SIGTERM, even after `launchctl disable`; check a job's
   limit with `launchctl print` (`exit timeout`). The agent sets `ExitTimeOut`

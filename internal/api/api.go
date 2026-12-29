@@ -40,6 +40,8 @@ type Envelope struct {
 	OK              bool   `json:"ok"`
 	Result          any    `json:"result,omitempty"`
 	Error           *Error `json:"error,omitempty"`
+	// Warnings are a reporting command's doubts about what it read (#514).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func Failure(code, message string, mayWrite bool) Envelope {

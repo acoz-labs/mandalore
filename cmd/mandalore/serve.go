@@ -15,6 +15,7 @@ import (
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/droid"
 	"github.com/acoz-labs/mandalore/internal/server"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 type serverFlags struct {
@@ -117,18 +118,19 @@ func runServer(ctx context.Context, args []string, input io.Reader, out, errout 
 		if !ok {
 			return code
 		}
-		statuses, err := server.Status(ctx, c)
+		var warnings sqlstore.Warnings
+		statuses, err := server.Status(ctx, c, &warnings)
 		if err != nil {
-			return emit(out, api.Failure("server.invalid", err.Error(), false))
+			return report(out, errout, warnings, api.Failure("server.invalid", err.Error(), false))
 		}
-		return emit(out, api.Success(statuses))
+		return report(out, errout, warnings, api.Success(statuses))
 	case "canon":
 		// Retired with the foundling tools (#349 PR 5): canon foundlings are
 		// adoption sources now, pulled on their schedule.
 		return bad(out, "server canon refresh is retired: canon foundlings are adoption sources, pulled on their schedule; see mandalore adopt list.")
 	case "clients":
 		if len(args) > 1 {
-			return runClients(args[1], args[2:], out)
+			return runClients(args[1], args[2:], out, errout)
 		}
 	case "owner":
 		if len(args) > 1 && args[1] == "enroll" {
@@ -147,22 +149,24 @@ func runServer(ctx context.Context, args []string, input io.Reader, out, errout 
 	return bad(out, serverUsage)
 }
 
-func runClients(command string, args []string, out io.Writer) int {
+func runClients(command string, args []string, out, errout io.Writer) int {
 	switch command {
 	case "list":
 		c, f, code, ok := serverConfig("server clients list", args, out, "format")
 		if !ok {
 			return code
 		}
-		clients, err := server.Clients(c)
+		var warnings sqlstore.Warnings
+		clients, err := server.Clients(c, &warnings)
 		if err != nil {
-			return emit(out, api.Failure("server.invalid", err.Error(), false))
+			return report(out, errout, warnings, api.Failure("server.invalid", err.Error(), false))
 		}
 		if f.format == "text" {
+			warn(errout, warnings)
 			printClients(out, clients)
 			return 0
 		}
-		return emit(out, api.Success(clients))
+		return report(out, errout, warnings, api.Success(clients))
 	case "label":
 		c, f, code, ok := serverConfig("server clients label", args, out, "installation", "label")
 		if !ok || f.installation == "" {
@@ -359,9 +363,9 @@ func signetFlag(slug string) string {
 }
 
 // runUpkeep serves `mandalore upkeep revert`.
-func runUpkeep(args []string, out io.Writer) int {
+func runUpkeep(args []string, out, errout io.Writer) int {
 	if len(args) > 0 && args[0] == "changes" {
-		return runUpkeepChanges(args[1:], out)
+		return runUpkeepChanges(args[1:], out, errout)
 	}
 	if len(args) == 0 || args[0] != "revert" {
 		return bad(out, upkeepUsage)
@@ -389,7 +393,7 @@ func runUpkeep(args []string, out io.Writer) int {
 
 // runUpkeepChanges serves `mandalore upkeep changes` (#415): what the
 // droid changed since a time, every page, as JSON.
-func runUpkeepChanges(args []string, out io.Writer) int {
+func runUpkeepChanges(args []string, out, errout io.Writer) int {
 	c, f, code, ok := serverConfig("upkeep changes", args, out, "signet", "since")
 	if !ok || f.since == "" {
 		return orUsage(out, code, ok, upkeepUsage)
@@ -398,9 +402,10 @@ func runUpkeepChanges(args []string, out io.Writer) int {
 	if err != nil {
 		return bad(out, "--since must be an RFC 3339 time, such as 2026-12-01T00:00:00Z.")
 	}
-	changes, err := server.JobChanges(c, f.signet, since)
+	var warnings sqlstore.Warnings
+	changes, err := server.JobChanges(c, f.signet, since, &warnings)
 	if err != nil {
-		return emit(out, api.Failure("upkeep.changes_failed", err.Error(), false))
+		return report(out, errout, warnings, api.Failure("upkeep.changes_failed", err.Error(), false))
 	}
-	return emit(out, api.Success(map[string]any{"since": f.since, "changes": changes}))
+	return report(out, errout, warnings, api.Success(map[string]any{"since": f.since, "changes": changes}))
 }

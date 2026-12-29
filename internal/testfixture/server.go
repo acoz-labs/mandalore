@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/acoz-labs/mandalore/internal/memory"
+	"github.com/acoz-labs/mandalore/internal/signetdb/signettest"
 )
 
 // ServerSignet is a synthetic signet.db, with the server's own device, in a
@@ -24,6 +25,7 @@ func NewServerSignet(t testing.TB, name string) ServerSignet {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	t.Cleanup(func() { signettest.EveryWriteHasRows(t, path) })
 	return ServerSignet{Database: path, SignetID: store.Signet.ID, DeviceID: "device-server"}
 }
 

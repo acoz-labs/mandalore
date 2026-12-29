@@ -8,14 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/portable"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // signetCommands are the SQLite signet commands.
-var signetCommands = map[string]func([]string, io.Writer) int{
+var signetCommands = map[string]func(args []string, out, errout io.Writer) int{
 	"create": runSignetCreate,
 	"check":  runSignetCheck,
 	"export": runSignetExport,
@@ -29,7 +31,7 @@ var signetRemoved = map[string]string{
 }
 
 // runSignet serves `mandalore signet`.
-func runSignet(args []string, out io.Writer) int {
+func runSignet(args []string, out, errout io.Writer) int {
 	if len(args) == 0 {
 		return bad(out, "missing signet command; use --help")
 	}
@@ -47,7 +49,7 @@ func runSignet(args []string, out io.Writer) int {
 		}
 	}
 	if command, ok := signetCommands[args[0]]; ok {
-		return command(args[1:], out)
+		return command(args[1:], out, errout)
 	}
 	if message, ok := signetRemoved[args[0]]; ok {
 		return emit(out, api.Failure("operation.unknown", message, false))
@@ -58,9 +60,35 @@ func runSignet(args []string, out io.Writer) int {
 	return emit(out, api.Failure("operation.unknown", "Unknown signet command; use --help.", false))
 }
 
+// beforeNaming, for tests, runs before a finished archive gets its name.
+var beforeNaming func()
+
+// renameNew is memory.RenameNew; tests make it fail as some filesystems do.
+var renameNew = memory.RenameNew
+
+// nameArchive gives a finished archive its name, unless something has it. A
+// filesystem without such a rename (exFAT, some network ones) gets an empty
+// file first, which claims the name and which the archive then replaces.
+func nameArchive(from, to string) error {
+	err := renameNew(from, to)
+	if !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOSYS) {
+		return err
+	}
+	claim, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	claim.Close()
+	if err := os.Rename(from, to); err != nil {
+		os.Remove(to)
+		return err
+	}
+	return nil
+}
+
 // runSignetExport writes a SQLite signet to a new archive. It reads one
 // consistent snapshot, so it can run beside the server.
-func runSignetExport(args []string, out io.Writer) int {
+func runSignetExport(args []string, out, errout io.Writer) int {
 	usage := "signet export requires a signet.db path and --out FILE (a new file)"
 	if len(args) < 1 || args[0] == "" || args[0][0] == '-' {
 		return bad(out, usage)
@@ -71,31 +99,56 @@ func runSignetExport(args []string, out io.Writer) int {
 	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 || *to == "" {
 		return bad(out, usage)
 	}
-	file, err := os.OpenFile(*to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return emit(out, api.Failure("signet.export_failed", "Cannot create the archive; it must be a new file.", false))
+	refuse := func(message string) api.Envelope { return api.Failure("signet.export_failed", message, false) }
+	const taken = "Cannot create the archive; it must be a new file."
+	if _, err := os.Lstat(*to); err == nil {
+		return emit(out, refuse(taken))
 	}
+	var warnings sqlstore.Warnings
+	store, log, err := memory.OpenReportDB(args[0], filepath.Base(args[0]), "")
+	if err != nil {
+		return emit(out, refuse("Nothing was exported: "+err.Error()))
+	}
+	defer store.Close()
+	warnings.Add(log)
 	// The whole-graph check runs first, but never stops the export: an
 	// export is the owner's way out of a damaged signet, and import refuses
 	// an invalid graph (#301). Its error can quote content, so the result
 	// only says whether it passed.
 	validation := "clean"
-	if check, err := memory.CheckDB(args[0]); err != nil || !check.OK() {
+	if check, err := store.Check(); err != nil || !check.OK() {
+		// With a stopped server's -wal, what fails may be the pair, not the
+		// signet: the way out is to settle the log first (#514).
+		if name := filepath.Base(args[0]); log.Leftover() {
+			return report(out, errout, warnings, refuse("The signet fails its full check, so no archive was written: import may refuse one. Run mandalore signet check on "+name+
+				" to see what is wrong. The write-ahead log beside "+name+" may hold saves that are nowhere else: leave it where it is. See \"Before a start: whose write-ahead log is it\" in docs/server.md."))
+		}
 		validation = "failed; run mandalore signet check on the signet"
 	}
-	// Entries are staged beside the archive, which this command owns.
-	m, err := portable.Export(context.Background(), args[0], file, filepath.Dir(*to))
-	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
-		os.Remove(*to) // only the file this command created
-		return emit(out, api.Failure("signet.export_failed", "The export failed and its file was removed: "+err.Error(), false))
+	// Entries are staged beside the archive, which this command owns. It gets
+	// its name only when it is complete, so a killed export leaves none.
+	file, err := os.CreateTemp(filepath.Dir(*to), ".mandalore-export-*.partial") // 0600
+	if err != nil {
+		return report(out, errout, warnings, refuse(taken))
+	}
+	m, err := portable.ExportStore(context.Background(), store.DB(), file, filepath.Dir(*to), warnings)
+	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
+		if beforeNaming != nil {
+			beforeNaming()
+		}
+		err = nameArchive(file.Name(), *to)
+	}
+	if err != nil {
+		os.Remove(file.Name()) // only the file this command created
+		return report(out, errout, warnings, refuse("The export failed and its file was removed: "+err.Error()))
 	}
 	result := summary(m, *to)
 	result["validation"] = validation
-	return emit(out, api.Success(result))
+	return report(out, errout, warnings, api.Success(result))
 }
 
 // runSignetImport loads an archive into DIR/signet.db, which must not exist.
-func runSignetImport(args []string, out io.Writer) int {
+func runSignetImport(args []string, out, _ io.Writer) int {
 	usage := "signet import requires an archive path and --into DIR (with no signet.db in it)"
 	if len(args) < 1 || args[0] == "" || args[0][0] == '-' {
 		return bad(out, usage)
@@ -129,7 +182,7 @@ func summary(m portable.Manifest, path string) map[string]any {
 
 // runSignetCreate creates an empty SQLite signet (signet.db) with a new
 // server device.
-func runSignetCreate(args []string, out io.Writer) int {
+func runSignetCreate(args []string, out, _ io.Writer) int {
 	f := flag.NewFlagSet("signet create", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	to := f.String("to", "", "New signet.db path")
@@ -151,18 +204,25 @@ func runSignetCreate(args []string, out io.Writer) int {
 }
 
 // runSignetCheck checks a SQLite signet without changing it.
-func runSignetCheck(args []string, out io.Writer) int {
+func runSignetCheck(args []string, out, errout io.Writer) int {
 	if len(args) != 1 || args[0] == "" || args[0][0] == '-' {
 		return bad(out, "signet check requires one signet.db path")
 	}
-	report, err := memory.CheckDB(args[0])
+	var warnings sqlstore.Warnings
+	store, log, err := memory.OpenReportDB(args[0], filepath.Base(args[0]), "")
 	if err != nil {
 		return emit(out, api.Failure("signet.unreadable", "Cannot check the signet: "+err.Error(), false))
 	}
-	if !report.OK() {
-		failed := api.Failure("signet.check_failed", "The signet failed its checks; see result.", false)
-		failed.Result = report
-		return emit(out, failed)
+	defer store.Close()
+	warnings.Add(log)
+	check, err := store.Check()
+	if err != nil {
+		return report(out, errout, warnings, api.Failure("signet.unreadable", "Cannot check the signet: "+err.Error(), false))
 	}
-	return emit(out, api.Success(report))
+	if !check.OK() {
+		failed := api.Failure("signet.check_failed", "The signet failed its checks; see result.", false)
+		failed.Result = check
+		return report(out, errout, warnings, failed)
+	}
+	return report(out, errout, warnings, api.Success(check))
 }

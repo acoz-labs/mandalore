@@ -37,7 +37,7 @@ func serveDocument(t *testing.T, e *oauthEnv) string {
 // shows them.
 func installations(t *testing.T, c Config, client string) []ClientInfo {
 	t.Helper()
-	all, err := Clients(c)
+	all, err := Clients(c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestMigrationKeepsVersion1Grants(t *testing.T) {
 
 	// The admin CLI reads the 2.0.1 file as installations before anything
 	// saves it, with the IDs the server will keep.
-	before, err := Clients(c)
+	before, err := Clients(c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func clientOf(name, code, chat string) string {
 
 func mustClients(t *testing.T, c Config) []ClientInfo {
 	t.Helper()
-	out, err := Clients(c)
+	out, err := Clients(c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +575,7 @@ func TestInstallationWritesCorruptState(t *testing.T) {
 	if _, err := PruneInstallations(c); err == nil {
 		t.Error("pruned corrupt state")
 	}
-	if _, err := Clients(c); err == nil {
+	if _, err := Clients(c, nil); err == nil {
 		t.Error("listed corrupt state")
 	}
 	if oauthTables(t, c) != before {

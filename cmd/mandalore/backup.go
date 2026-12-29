@@ -9,8 +9,10 @@ import (
 
 	"github.com/acoz-labs/mandalore/internal/api"
 	"github.com/acoz-labs/mandalore/internal/backup"
+	"github.com/acoz-labs/mandalore/internal/memory"
 	"github.com/acoz-labs/mandalore/internal/server"
 	"github.com/acoz-labs/mandalore/internal/serverdb"
+	"github.com/acoz-labs/mandalore/internal/sqlstore"
 )
 
 // objectLimit is the live bound on a restored object; tests shrink it to
@@ -20,7 +22,7 @@ var objectLimit = backup.ObjectLimit
 // runBackup is `mandalore backup`: restore a stream by hand, or run the
 // restore drill (docs/design/3.0/03-history-and-portability.md). Both read
 // the backup section of the server's configuration.
-func runBackup(ctx context.Context, args []string, out io.Writer) int {
+func runBackup(ctx context.Context, args []string, out, errout io.Writer) int {
 	if len(args) == 0 {
 		return bad(out, "backup requires restore or drill")
 	}
@@ -105,20 +107,35 @@ func runBackup(ctx context.Context, args []string, out io.Writer) int {
 		if err != nil {
 			return emit(out, api.Failure("backup.keys_unavailable", err.Error(), false))
 		}
+		// The live signet is checked before anything is written (#514).
+		var warnings sqlstore.Warnings
+		var signet *memory.Store
+		if *stream != "server" {
+			if signet, err = server.OpenLiveSignet(sc, *stream, &warnings); err != nil {
+				return emit(out, api.Failure("backup.live_unreadable", err.Error(), false))
+			}
+			defer signet.Close()
+		}
 		// The shipped point and health live in the backup's bookkeeping.
-		state, err := serverdb.Open(ctx, sc.UpkeepDB())
+		state, err := serverdb.OpenWithoutUpgrade(ctx, sc.UpkeepDB())
 		if err != nil {
-			return emit(out, api.Failure("backup.state_unavailable", err.Error(), false))
+			return report(out, errout, warnings, api.Failure("backup.state_unavailable", sqlstore.ReportOlderSchema("upkeep.db", err).Error(), false))
 		}
 		defer state.Close()
 		// The same bound as restore: --max-object only raises the live one.
-		r := backup.Drill(ctx, cfg, keys, state, d, *stream, live, *stream != "server", max(*maxObject, objectLimit(live)))
+		bound := max(*maxObject, objectLimit(live))
+		var r backup.DrillResult
+		if signet == nil {
+			r = backup.Drill(ctx, cfg, keys, state, d, *stream, live, false, bound)
+		} else {
+			r = backup.DrillSignet(ctx, cfg, keys, state, d, *stream, signet.DB().Reader(), bound)
+		}
 		if !r.OK {
 			failed := api.Failure("backup.drill_failed", "The restore drill failed; see result.", false)
 			failed.Result = r
-			return emit(out, failed)
+			return report(out, errout, warnings, failed)
 		}
-		return emit(out, api.Success(r))
+		return report(out, errout, warnings, api.Success(r))
 	}
 	return bad(out, "unknown backup subcommand; use restore or drill")
 }
