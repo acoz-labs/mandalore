@@ -57,12 +57,25 @@ func signetFor(c Config, slug string) (SignetConfig, error) {
 	return SignetConfig{}, errors.New("name the signet with --signet: one of the configuration's slugs")
 }
 
-// adminStore opens a signet for an admin command and its author: the
+// adoptOpenError is openError for a command that may run beside the server.
+// When the database's files changed, the running server may hold the only
+// copy of the newest saves, so there is one next step, asking that server,
+// and no claim about saves or advice to move a file (#501). The server's own
+// check runs each minute, hence the wait.
+func adoptOpenError(slug string, err error) error {
+	cause, _, _ := changeCause("signet "+slug+"'s database", err)
+	if cause == "" {
+		return openError(slug, err)
+	}
+	return errors.New(cause + " while this command was opening it, so it stopped. Don't run it again yet. If the server is running, don't stop it or move any file: wait two minutes, then run mandalore server status and follow its advice. If the server is stopped, don't start it until you have followed docs/server.md.")
+}
+
+// adoptStore opens a signet for an admin command and its author: the
 // owner, on the signet's server device, by the CLI.
 func adoptStore(c Config, sc SignetConfig, command string) (*memory.Store, memory.Authorship, error) {
 	store, err := memory.OpenDB(sc.Database, memory.DBOptions{Via: signetdb.ViaCLI})
 	if err != nil {
-		return nil, memory.Authorship{}, openError(sc.Slug, err)
+		return nil, memory.Authorship{}, adoptOpenError(sc.Slug, err)
 	}
 	device, err := store.DB().Meta(bg, "server_device_id")
 	if err != nil {

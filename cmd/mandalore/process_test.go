@@ -177,24 +177,37 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	serve := exec.CommandContext(ctx, wrapper, binary, "serve", "--config", config)
 	var stdout, logs bytes.Buffer
-	serve.Stdout, serve.Stderr = &stdout, &logs
-	if err := serve.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = serve.Process.Kill() })
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if r, err := http.Get("http://" + address + "/healthz"); err == nil {
-			r.Body.Close()
-			if r.StatusCode == http.StatusOK {
-				break
+	start := func() (stop func()) {
+		t.Helper()
+		serve := exec.CommandContext(ctx, wrapper, binary, "serve", "--config", config)
+		serve.Stdout, serve.Stderr = &stdout, &logs
+		if err := serve.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = serve.Process.Kill() })
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if r, err := http.Get("http://" + address + "/healthz"); err == nil {
+				r.Body.Close()
+				if r.StatusCode == http.StatusOK {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("server did not become healthy: %s", logs.String())
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("server did not become healthy: %s", logs.String())
+		return func() {
+			t.Helper()
+			if err := serve.Process.Signal(os.Interrupt); err != nil {
+				t.Fatal(err)
+			}
+			if err := serve.Wait(); err != nil || stdout.Len() != 0 {
+				t.Fatalf("server stop: %v %s %s", err, stdout.String(), logs.String())
+			}
 		}
 	}
+	stop := start()
 	session, err := sdk.NewClient(&sdk.Implementation{Name: "compiled-test", Version: "1"}, nil).Connect(ctx, &sdk.StreamableClientTransport{Endpoint: "http://" + address + "/mcp", MaxRetries: -1, DisableStandaloneSSE: true}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -228,19 +241,15 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 			} `json:"backup"`
 		}
 		_ = json.Unmarshal(status, &streams)
-		if len(streams) == 2 && streams[0].Slug == "primary" && streams[0].SignetID == signetID && len(streams[0].Backup) == 1 && streams[0].Backup[0].State == "shipped" {
+		if len(streams) == 2 && streams[0].Slug == "primary" && streams[0].SignetID == signetID && len(streams[0].Backup) == 1 && streams[0].Backup[0].State == "shipped" &&
+			streams[1].Slug == "server" && len(streams[1].Backup) == 1 && streams[1].Backup[0].State == "shipped" {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("backup did not ship: %s %s", status, logs.String())
 		}
 	}
-	if err := serve.Process.Signal(os.Interrupt); err != nil {
-		t.Fatal(err)
-	}
-	if err := serve.Wait(); err != nil || stdout.Len() != 0 {
-		t.Fatalf("server stop: %v %s %s", err, stdout.String(), logs.String())
-	}
+	stop()
 	restoredDir := filepath.Join(base, "restored")
 	restored := run(env, "backup", "restore", "--config", config, "--stream", "primary", "--to", restoredDir)
 	path := restored.Result.(map[string]any)["path"].(string)
@@ -253,6 +262,89 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 	var n int
 	if err := db.QueryRow("SELECT count(*) FROM revisions WHERE body = 'Golden Trail'").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("restored signet holds %d copies of the write: %v", n, err)
+	}
+
+	// server.db deleted, its -wal and -shm left behind: the server's stream
+	// restored by docs/server.md's steps brings its clients back (#501). The
+	// leftover WAL deletes them, so using it with the restored file shows.
+	serverDB := filepath.Join(base, "state", "server.db")
+	clients := clientDevices(t, serverDB)
+	if len(clients) == 0 {
+		t.Fatal("server.db records no client")
+	}
+	leaveOnlyAWALDeletingClients(t, serverDB)
+	restored = run(env, "backup", "restore", "--config", config, "--stream", "server", "--to", restoredDir)
+	aside := t.TempDir()
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Rename(serverDB+suffix, filepath.Join(aside, "server.db"+suffix)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(restored.Result.(map[string]any)["path"].(string), serverDB); err != nil {
+		t.Fatal(err)
+	}
+	start()()
+	if got := clientDevices(t, serverDB); !reflect.DeepEqual(got, clients) {
+		t.Fatalf("the restored server.db holds clients %v, want %v", got, clients)
+	}
+}
+
+// clientDevices is a stopped server's client devices.
+func clientDevices(t *testing.T, path string) []string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT device_key FROM client_devices ORDER BY device_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+// leaveOnlyAWALDeletingClients removes the database, leaving the -wal and
+// -shm of a write that deleted its clients.
+func leaveOnlyAWALDeletingClients(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=wal_autocheckpoint(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("DELETE FROM client_devices"); err != nil {
+		t.Fatal(err)
+	}
+	left := map[string][]byte{}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if left[suffix], err = os.ReadFile(path + suffix); err != nil || len(left[suffix]) == 0 {
+			t.Fatalf("%s: %d bytes, %v", suffix, len(left[suffix]), err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for suffix, raw := range left {
+		if err := os.WriteFile(path+suffix, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -1477,3 +1477,106 @@ func TestAnUncheckableFileAtACloseKeepsItWithoutLatching(t *testing.T) {
 		})
 	}
 }
+
+// Replacing the writer, and an open that fails, report a change the guard
+// recorded meanwhile (#501). Before, the first returned nothing and the
+// second the step's own error.
+func TestAnOpenReturnsTheChangeItRecorded(t *testing.T) {
+	want := []Finding{{FileWAL, ChangeDeleted}}
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		var fce *FilesChangedError
+		if !errors.As(err, &fce) || !slices.Equal(fce.Findings, want) {
+			t.Fatalf("%v, want a refusal naming %v", err, want)
+		}
+	}
+	for name, replace := range map[string]func(*DB) error{
+		"SetWriteWait":   func(d *DB) error { return d.SetWriteWait(time.Second) },
+		"SelfCheckpoint": (*DB).SelfCheckpoint,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, path := create(t, kind(v1))
+			s := saves{}
+			s.save(t, d, 3)
+			if err := os.Remove(path + "-wal"); err != nil {
+				t.Fatal(err)
+			}
+			check(t, replace(d))
+			s.kept(t, d, path)
+		})
+	}
+	t.Run("a failed open", func(t *testing.T) {
+		d, path := create(t, kind(v1))
+		insert(t, d, 3)
+		d.Close()
+		step := errors.New("the step failed")
+		_, err := Open(ctx, path, kind(v1, func(context.Context, *sql.Tx) error {
+			return errors.Join(os.Remove(path+"-wal"), step)
+		}))
+		check(t, err)
+		if !errors.Is(err, step) || strings.Contains(err.Error(), step.Error()) {
+			t.Errorf("the step's error should be the cause and not in the text: %v", err)
+		}
+		if n := rowsIfAny(path); n != 3 {
+			t.Errorf("%d rows after the refused open, want 3", n)
+		}
+	})
+}
+
+// With the files untouched, or not checkable, neither reports a change: a
+// replaced writer works and a failed open keeps its own error.
+func TestAnOpenErrorWithoutAChangeStaysPlain(t *testing.T) {
+	for _, u := range append(slices.Clone(uncheckable), struct {
+		name  string
+		force func(t *testing.T, path string) (on func())
+	}{"untouched files", func(*testing.T, string) func() { return func() {} }}) {
+		t.Run("replacing the writer, "+u.name, func(t *testing.T) {
+			d, path := create(t, kind(v1))
+			defer d.Close()
+			insert(t, d, 3)
+			on := u.force(t, path)
+			err := d.SetWriteWait(time.Second)
+			on()
+			if err != nil || d.changedFindings() != nil {
+				t.Fatalf("%v, recorded %v", err, d.changedFindings())
+			}
+			insert(t, d, 1)
+		})
+		t.Run("a failed open, "+u.name, func(t *testing.T) {
+			d, path := create(t, kind(v1))
+			d.Close()
+			on := func() {}
+			_, err := Open(ctx, path, kind(v1, func(ctx context.Context, tx *sql.Tx) error {
+				on = u.force(t, path)
+				_, err := tx.ExecContext(ctx, "INSERT INTO missing VALUES (1)")
+				return err
+			}))
+			on()
+			var step StepError
+			if err == nil || errors.Is(err, ErrFilesChanged) || !errors.As(err, &step) {
+				t.Fatalf("the failed open: %v, want the step's error alone", err)
+			}
+		})
+	}
+	t.Run("replacing the writer, its close fails", func(t *testing.T) {
+		d, _ := create(t, kind(v1))
+		defer d.Close()
+		insert(t, d, 1)
+		cause := errors.New("disk I/O error (10)")
+		d.conns.mu.Lock()
+		for l := range d.conns.live {
+			l.Conn = failingClose{l.Conn, cause}
+		}
+		d.conns.mu.Unlock()
+		if err := d.SetWriteWait(time.Second); !errors.Is(err, cause) || errors.Is(err, ErrFilesChanged) {
+			t.Fatalf("%v, want SQLite's error alone", err)
+		}
+	})
+}
+
+type failingClose struct {
+	driver.Conn
+	err error
+}
+
+func (f failingClose) Close() error { return errors.Join(f.Conn.Close(), f.err) }

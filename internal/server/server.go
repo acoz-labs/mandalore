@@ -119,8 +119,10 @@ func openUpkeep(c Config) (*serverdb.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	// It isn't backed up, so no shipper checkpoints it (#445).
-	if err := st.DB.SelfCheckpoint(); err != nil {
+	// It isn't backed up, so no shipper checkpoints it (#445). A change to its
+	// files doesn't refuse the start: it holds only bookkeeping, and the
+	// database files check reports the change (#501).
+	if err := st.DB.SelfCheckpoint(); err != nil && !errors.Is(err, sqlstore.ErrFilesChanged) {
 		st.Close()
 		return nil, err
 	}
@@ -292,24 +294,91 @@ func newServer(c Config, logs io.Writer, t timing) (*Server, error) {
 }
 
 // startupError is the error New returns for a database open that failed:
-// when the guard refused because the database's files changed while the
-// server was starting, it names the file and what to do (#459), in fixed
-// words with no path; otherwise it is plain.
+// when the guard found the database's files changed while the server was
+// starting, it names every change and the next step (#459, #501), in fixed
+// words with no path; otherwise it is plain. role is server.db, upkeep.db or
+// a signet's slug.
 //
-// A start can't give those words for server.db or upkeep.db: the only
-// guarded open of either whose error comes here is openStateDB's, made with no
-// other guarded connection to it live, and the guard reports a change only
-// beside a live one (#480).
+// The saves are said to be kept only when the database file is untouched: the
+// guard reports a changed WAL only while a connection holds it, and the
+// refused start's close copies its saves in, unless another program has the
+// database open. For the database file, the step depends on what the next
+// start would do, as a service manager may make one at once: a replaced file
+// would be paired with the old WAL, and a missing server.db made anew.
 func startupError(role string, err, plain error) error {
-	var changed *sqlstore.FilesChangedError
-	if !errors.As(err, &changed) || len(changed.Findings) == 0 {
-		return plain
-	}
 	whose := role
 	if role != roleServer && role != roleUpkeep {
 		whose = "signet " + role + "'s database"
 	}
-	return fmt.Errorf("%s: %s while the server was starting, so it didn't start; the saves made before are kept. Make sure no other program moves, deletes or replaces the database's files (a sync tool, a restore, a cleanup script), then start the server again", whose, sqlstore.Describe(changed.Findings))
+	cause, database, wal := changeCause(whose, err)
+	if cause == "" {
+		return plain
+	}
+	const stop = "Stop the server first. "
+	first := "" // for server.db, whose next start can make an empty one
+	if role == roleServer {
+		first = stop
+	}
+	// A -wal at the path is the old file's only while the WAL is unchanged;
+	// one that moved with its database is reported as deleted.
+	const own = ", with its -wal if that moved with it, but not with one now at the original path"
+	putBack, back := "put it back with its -wal, which may still be at the original path.", " with its -wal"
+	if wal {
+		putBack, back = "put it back"+own+".", own
+	}
+	var advice string
+	switch {
+	case database == "":
+		advice = "The saves made before are kept, unless another program had the database open. Keep other programs off its files, then start again."
+	case role == roleUpkeep:
+		advice = "It holds only the server's own bookkeeping, which a new one rebuilds. Move what is left of it aside, with its -wal and -shm, then start again."
+	case database == sqlstore.ChangeDeleted:
+		advice = "Its records went with the file. " + first + "Don't start again yet. If the file was only moved to another disk, " + putBack + " Otherwise move any leftover -wal and -shm aside, then restore a backup if you have one."
+	case database == sqlstore.ChangeMoved:
+		advice = first + "Before you start again, " + putBack
+	default: // replaced
+		where := "The saves made before may be in the replaced file, if it still exists. "
+		if wal {
+			where = ""
+		}
+		advice = stop + where + "Don't start again until that file is back" + back + ", or a backup is restored if you have one."
+	}
+	return errors.New(cause + " while the server was starting, so it didn't start. " + advice + " See docs/server.md.")
+}
+
+// changeCause says what happened to a database's files, every change named
+// and the database file's first: "signet a's database was moved, and its
+// write-ahead log was deleted,". It also returns the database file's change
+// and whether the WAL changed too. cause is "" when err records no change.
+func changeCause(whose string, err error) (cause, database string, wal bool) {
+	var changed *sqlstore.FilesChangedError
+	if !errors.As(err, &changed) || len(changed.Findings) == 0 {
+		return "", "", false
+	}
+	var files []sqlstore.Finding // the WAL's and the shared-memory file's, in that order
+	for _, file := range []string{sqlstore.FileDatabase, sqlstore.FileWAL, sqlstore.FileSHM} {
+		for _, f := range changed.Findings {
+			switch {
+			case f.File != file:
+			case file == sqlstore.FileDatabase:
+				database = f.Change
+			default:
+				wal = wal || file == sqlstore.FileWAL
+				files = append(files, f)
+			}
+		}
+	}
+	cause = whose + ": " + sqlstore.Describe(files)
+	if database != "" {
+		cause = whose + " was " + strings.TrimSuffix(database, " away")
+		if len(files) > 0 {
+			cause += ", and " + sqlstore.Describe(files)
+		}
+	}
+	if len(changed.Findings) > 1 {
+		cause += ","
+	}
+	return cause, database, wal
 }
 
 // Close releases every database and backup connection. Later calls do

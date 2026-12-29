@@ -44,3 +44,25 @@ needed for this change, and nothing stored changes.
   larger budget, because the journal keeps the entries it had.
 - `memory_prime`'s budget now covers its whole answer, 42 bytes more than
   before.
+
+## A refused start names the right database and says where the saves are
+
+When a database's files change while the server starts, the refusal now names
+that database and every change
+([#501](https://github.com/acoz-labs/mandalore/issues/501)). A change to
+`server.db` was reported as "signet …: client device registry unreadable" or
+"server state unavailable".
+
+- "The saves made before are kept" is said only when the database file itself is
+  untouched, and with its exception: another program that had the database open.
+- For a database file moved, replaced or deleted, the message says what to do
+  before the next start. `docs/server.md` has
+  [the steps](../server.md#a-start-refused-because-a-databases-files-changed),
+  with commands that compare the files you have.
+- `mandalore adopt` has its own words, which first send you to a running server's
+  `mandalore server status`.
+- The running server's advice for a changed `-wal` or `-shm` now says that a clean
+  stop can't keep the saves if another program still has the database open.
+
+A start refused before is still refused, and one that worked still works. No
+schema or stored data changes.

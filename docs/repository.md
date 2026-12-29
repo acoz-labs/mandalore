@@ -291,6 +291,9 @@ Document any required deviation in `docs/development.md`.
   144.3 s at load averages of 26 to 36, and 209.7 s and 98.3 s while the load
   passed 240. The shared step's slowest package is now `internal/adoption`:
   281.8 s and 308.1 s on #492's runs, 379.9 s on #483's receipt.
+  #501's start tests took `^TestS` to 396.8 s; named `TestRefusal…` and
+  `TestRecovers…` they run in the last step instead, and the two took 212.0 s
+  and 310.3 s at load averages of 2 to 11.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.
@@ -894,6 +897,15 @@ Document any required deviation in `docs/development.md`.
   reaches every `errors.As` on the way up: the refusal's SQLite cause made
   `signetdb.IsBusy` read it as a busy writer, which opens anyway, until the
   classifiers checked for the refusal first.
+- A change the guard records as a connection closes is lost unless the closer
+  returns it: `server.db`'s was found as its upgrade's writer was replaced, and
+  surfaced two calls later as another database's plain error (#501). After
+  closing a pool, look at `changedFindings`. "The saves are kept" is true only
+  while the database file is untouched, and a start's advice must hold for the
+  next start too, since a service manager makes it within seconds. To change
+  files during an upgrade, a test appends a schema step (`needsUpgrade`); to
+  change them just before the pre-upgrade copy, it holds the write lock from
+  another process (`locktest.HoldWriteLock`).
 - An lstat error is "gone" only when it is "not found". The WAL guard read
   every lstat error as a deleted file, and the armed check read it as moved
   away, and both latched until a restart (#469). The guard's comparisons, the
