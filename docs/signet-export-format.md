@@ -63,6 +63,10 @@ entries.
   its size in bytes and SHA-256. A blob's name is its SHA-256.
 - **`blobs`** is the number of blob files.
 - **`left_out`** lists the tables an export never carries (below).
+- **`warnings`**, present only when there are any, lists what the export couldn't be sure
+  of, as text: for example that it can't tell whether the write-ahead log it read belongs
+  to the signet, or that the log is damaged and the archive lacks the saves after the
+  damage. Import ignores it; 4.0.0 and later accept it.
 
 ### Rows
 

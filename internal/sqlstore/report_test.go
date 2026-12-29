@@ -442,6 +442,67 @@ func TestTheFileAloneIsReadFirst(t *testing.T) {
 	}
 }
 
+// The pair is the later look. With the reads the other way round, a fault the
+// log held only until the second one makes the file's own log look foreign.
+func TestThePairIsTheLaterLook(t *testing.T) {
+	path, _ := killed(t)
+	server := hold(t, path, "serve")
+	server.run("CREATE TABLE parent(id INTEGER PRIMARY KEY)")
+	server.run("CREATE TABLE child(id REFERENCES parent)")
+	server.run("PRAGMA foreign_keys = off")
+	server.run("INSERT INTO child VALUES (1)")
+	duringReport = func(point, _ string) {
+		if point == "alone" {
+			server.run("INSERT INTO parent VALUES (1)")
+			server.run("PRAGMA wal_checkpoint(PASSIVE)")
+		}
+	}
+	defer func() { duringReport = nil }()
+	if state, err := judge(ctx, path, reportKind, Report{}); err != nil || state != logUndecided {
+		t.Errorf("state %d, %v; want undecided", state, err)
+	}
+}
+
+// A refusal counts only when the files stood still for it: one drawn from a
+// moment while another program was writing is looked at again.
+func TestARefusalFromAChangingFileIsCheckedAgain(t *testing.T) {
+	path, _ := killed(t)
+	writer := hold(t, path, "write")
+	writer.run("CREATE TABLE parent(id INTEGER PRIMARY KEY)")
+	writer.run("CREATE TABLE child(id REFERENCES parent)")
+	writer.run("PRAGMA foreign_keys = off")
+	looks := 0
+	duringReport = func(point, _ string) {
+		if point == "alone" {
+			if looks++; looks == 1 {
+				writer.run("INSERT INTO child VALUES (1)")
+			} else if looks == 2 {
+				writer.run("DELETE FROM child")
+			}
+		}
+	}
+	defer func() { duringReport = nil }()
+	if _, l, err := reported(t, path, Report{}); err != nil || !strings.Contains(l.Warning(), "Can't tell whether") || looks != 3 {
+		t.Errorf("after %d looks: %q, %v", looks, l.Warning(), err)
+	}
+}
+
+// An older schema's refusal gives one course: with the log unsettled it never
+// tells a reader both to start the server and not to.
+func TestAnOlderSchemaAndItsLogAgree(t *testing.T) {
+	older := schemaError{cause: ErrOlderSchema, have: 1, want: 2}
+	for state, starts := range map[logState]bool{logNone: true, logServed: true, logOwn: true, logUndecided: true, logCutShort: true,
+		logBroken: false, logDamaged: false, logChanging: false} {
+		text := Log{name: "server.db", state: state}.olderSchema(older).Error()
+		if strings.Contains(text, "upgrades server.db and keeps a copy first") != starts {
+			t.Errorf("state %d advises a start %v: %s", state, !starts, text)
+		}
+		if starts && strings.Contains(text, "start the server yet") || strings.Contains(text, "result") {
+			t.Errorf("state %d: %s", state, text)
+		}
+	}
+}
+
 // A file that changes during every try leaves the result undecided, and one
 // that changes once doesn't.
 func TestAChangingFileIsCheckedAgain(t *testing.T) {
@@ -520,7 +581,7 @@ func TestAReportNeverUpgrades(t *testing.T) {
 	path, record := killed(t)
 	newer := kind(v1, Exec("CREATE TABLE b (x INTEGER) STRICT"))
 	before := string(contentOf(t, path))
-	for r, want := range map[string]string{record: "Start the server on this version: it upgrades server.db and keeps a copy first.", "": "Don't start the server yet: Can't tell whether"} {
+	for r, want := range map[string]string{record: "Start the server on this version: it upgrades server.db and keeps a copy first.", "": "Otherwise start the server on this version, which upgrades server.db and keeps a copy first."} {
 		_, _, err := OpenReport(ctx, path, newer, Report{Name: "server.db", Record: r})
 		if !errors.Is(err, ErrOlderSchema) || !strings.HasPrefix(err.Error(), "server.db has schema 1 and this version reads 2. ") || !strings.Contains(err.Error(), want) ||
 			strings.Contains(err.Error(), "This result") {
@@ -553,16 +614,18 @@ func TestReadLog(t *testing.T) {
 		content []byte
 		want    logEnd
 	}{
-		"whole":                                  {whole, endWhole},
-		"cut between saves":                      {whole[:last], endWhole},
-		"cut in a page":                          {whole[:len(whole)-100], endCut},
-		"cut in a header":                        {whole[:last+20], endCut},
-		"cut in a header's first bytes":          {whole[:last+5], endCut},
-		"the last page damaged":                  {with(len(whole)-50, 1), endCut},
-		"an earlier page damaged":                {with(last-50, 1), endBroken},
-		"an earlier run's frame last":            {earlier(last), endWhole},
-		"an earlier run's frame before the last": {earlier(walHeader), endBroken},
-		"half of the last salts damaged":         {with(last+8, 1), endBroken},
+		"whole":                                   {whole, endWhole},
+		"cut between saves":                       {whole[:last], endWhole},
+		"cut in a page":                           {whole[:len(whole)-100], endCut},
+		"cut in a header":                         {whole[:last+20], endCut},
+		"cut in a header's first bytes":           {whole[:last+5], endCut},
+		"the last page damaged":                   {with(len(whole)-50, 1), endCut},
+		"an earlier page damaged":                 {with(last-50, 1), endBroken},
+		"an earlier run's frame last":             {earlier(last), endWhole},
+		"an earlier run's frame before the last":  {earlier(walHeader), endBroken},
+		"an earlier page damaged and the end cut": {with(last-50, 1)[:len(whole)-100], endBroken},
+		"the header damaged and the end cut":      {with(20, 1)[:len(whole)-100], endBroken},
+		"half of the last salts damaged":          {with(last+8, 1), endBroken},
 	} {
 		if err := os.WriteFile(wal, c.content, 0600); err != nil {
 			t.Fatal(err)

@@ -151,6 +151,23 @@ func TestReportsShowWhatOnlyTheLogHolds(t *testing.T) {
 	}
 }
 
+// An archive without the saves a damaged log holds says so itself.
+func TestAnExportBesideADamagedLogSaysSo(t *testing.T) {
+	l := crashed(t)
+	spoilLog(t, l.signet(), 20)
+	archive := filepath.Join(t.TempDir(), "archive.tar.zst")
+	got := runProgram(t, "", "signet", "export", l.signet(), "--out", archive)
+	if got.code != 0 || !strings.Contains(got.stderr, warnDamagedLog) {
+		t.Fatalf("export: exit %d, %s / %s", got.code, got.stdout, got.stderr)
+	}
+	if m := manifestOf(t, archive); len(m) != 1 || !strings.Contains(m[0], warnDamagedLog) {
+		t.Errorf("the manifest's warnings: %q", m)
+	}
+	if n := imported(t, archive); n >= 6 {
+		t.Errorf("the archive holds %d records: the damaged log was read", n)
+	}
+}
+
 // server.db was never replaced and its log's end is cut: the message leaves
 // the log in place, and a client revoked in it stays revoked after a start.
 func TestACutLogKeepsARevokedClientOut(t *testing.T) {

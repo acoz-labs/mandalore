@@ -529,12 +529,13 @@ var besides = []struct {
 	{name: "its own file, a cut end", warning: warnCutEnd, bare: warnCutEnd,
 		place: func(t *testing.T, _ *left, _ scene, db string) { cutEnd(t, db) }},
 	{name: "its own file, a damaged log", warning: warnDamagedLog, bare: warnDamagedLog,
-		place: func(t *testing.T, _ *left, _ scene, db string) {
-			raw := mustRead(t, db+"-wal")
-			raw[20] ^= 1 // in the header: SQLite then reads none of it
-			if err := os.WriteFile(db+"-wal", raw, 0600); err != nil {
-				t.Fatal(err)
-			}
+		place: func(t *testing.T, _ *left, _ scene, db string) { spoilLog(t, db, 20) }},
+	{name: "an identical copy, a damaged log", refusal: refuseMoved, bare: warnDamagedLog,
+		place: func(t *testing.T, _ *left, _ scene, db string) { put(t, db, db); spoilLog(t, db, 20) }},
+	{name: "an unrelated file, a damaged log", refusal: refuseForeign,
+		place: func(t *testing.T, l *left, s scene, db string) {
+			put(t, l.other.like(s, db), db)
+			spoilLog(t, db, len(mustRead(t, db+"-wal"))-4096-24+8) // its last page's header
 		}},
 	{name: "an unrelated file", refusal: refuseForeign,
 		place: func(t *testing.T, l *left, s scene, db string) { put(t, l.other.like(s, db), db) }},
@@ -550,6 +551,17 @@ var besides = []struct {
 func (s scene) like(o scene, db string) string {
 	rel, _ := filepath.Rel(o.dir, db)
 	return filepath.Join(s.dir, rel)
+}
+
+// spoilLog changes one bit of a -wal. In its header, SQLite then reads none
+// of it.
+func spoilLog(t *testing.T, db string, at int) {
+	t.Helper()
+	raw := mustRead(t, db+"-wal")
+	raw[at] ^= 1
+	if err := os.WriteFile(db+"-wal", raw, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // cutEnd leaves a -wal as a crash in the middle of its last save does.

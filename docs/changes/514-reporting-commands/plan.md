@@ -221,7 +221,8 @@ in mid-save left one in 3 of 110 logs, and in 7 of 108 for the reviewer, with no
 
 **A damaged log** (added after the early read of the code). SQLite ignores the whole log when its header is damaged, and
 every frame after one it can't use. So the check verifies the header's checksum and reads to the end of the file: a
-damaged header, a frame of this run after an unusable one, or a frame with half of this run's salts is damage, text L.
+damaged header, a frame of this run after an unusable one, or a frame with half of this run's salts gives text L, also
+when the end is cut too. A power cut can leave an unfinished save's pages out of order, so L doesn't prove a loss.
 Frames of an earlier run are not: each reuse of the log changes both halves of its salts. A log that ends between two
 frames of one save counts as a broken end, text B.
 
@@ -280,8 +281,10 @@ Refusals keep each command's present error code and exit 1 (`eval` keeps 2).
   saves that are nowhere else: leave it where it is. See "Before a start: whose write-ahead log is it" in docs/server.md."
 - **E. Older schema:** "NAME has schema N and this version reads M. This command only reports, so it
   changed nothing. Start the server on this version: it upgrades NAME and keeps a copy first." With an
-  undecided `-wal`, the last sentence is replaced by "Don't start the server yet:" and text A, B, C or L
-  without its sentence about the result.
+  undecided `-wal`, the last sentence is replaced by text A, B, C, J or L without what it says about the result. A's last
+  sentence becomes "Otherwise start the server on this version, which upgrades NAME and keeps a copy first", and B's
+  "Then start it with the log in place" gains "on this version, which upgrades NAME and keeps a copy first". C and L say
+  not to start. D and I refuse before the schema is read, so E never goes with them.
 - **F. Can't be read, after the retries:** "NAME can't be read: SQLite needs to create a file beside it and couldn't.
   Nothing was changed. Check that the folder is writable and the disk isn't full, or run this on a copy
   of NAME and its -wal in another folder."

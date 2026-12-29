@@ -90,21 +90,32 @@ func (l Log) StaleIndex() string {
 }
 
 // Warning is what to tell someone beside the result, or "".
-func (l Log) Warning() string { return l.undecided(" This result includes what the log holds.") }
+func (l Log) Warning() string { return l.undecided(false) }
 
-func (l Log) undecided(result string) string {
+// undecided is the warning, or what a refusal of an older schema says in its
+// place: there is no result, and a start is what comes next once the log is
+// settled.
+func (l Log) undecided(older bool) string {
+	result, upgrade := " This result includes what the log holds.", ""
+	if older {
+		result, upgrade = "", " on this version, which upgrades "+l.name+" and keeps a copy first"
+	}
 	switch l.state {
 	case logUndecided:
+		rely, otherwise := " don't rely on this result, and", "there is nothing to do."
+		if older {
+			rely, otherwise = "", "start the server"+upgrade+"."
+		}
 		return "Can't tell whether the write-ahead log beside " + l.name + " belongs to it." + result + " If " + l.name +
-			" was replaced or restored since the server last ran, don't rely on this result, and don't start the server or move the log. " +
-			"A service manager can start it by itself: stop the service first, and see" + seeDocs + ". Otherwise there is nothing to do."
+			" was replaced or restored since the server last ran," + rely + " don't start the server or move the log. " +
+			"A service manager can start it by itself: stop the service first, and see" + seeDocs + ". Otherwise " + otherwise
 	case logCutShort:
 		if result != "" {
 			result = " This result includes the saves before that point; any later ones would be missing."
 		}
 		return "The end of the write-ahead log beside " + l.name + " can't be read. A crash in the middle of a save can leave it so with nothing lost, and so can damage." + result +
 			" Before you start the server, stop its service, so that nothing starts it by itself, and copy " + l.name + " and its -wal somewhere safe. " +
-			"Then start it with the log in place. Only if " + l.name + " was replaced or restored since the server last ran, don't start it: see" + seeDocs + "."
+			"Then start it with the log in place" + upgrade + ". Only if " + l.name + " was replaced or restored since the server last ran, don't start it: see" + seeDocs + "."
 	case logBroken:
 		if result != "" {
 			result = " This result lacks any saves from there on."
@@ -176,6 +187,10 @@ func reportPoint(point, path string) {
 // the database file or a -wal with content; SQLite may create an empty -wal
 // and a -shm, or change the -shm. It refuses a -wal that isn't the file's
 // own (ErrLogRefused) and an older schema (ErrOlderSchema).
+//
+// A command opens each database once. While this process has one open, a
+// second OpenReport of it takes it for served, as a lookup would drop the
+// process's locks: it checks nothing and warns of nothing.
 func OpenReport(ctx context.Context, path string, k Kind, r Report) (*DB, Log, error) {
 	deadline := time.Now().Add(reportWait)
 	for try := 1; ; {
@@ -226,8 +241,8 @@ func (l Log) olderSchema(err error) error {
 		return err
 	}
 	text := fmt.Sprintf("%s has schema %d and this version reads %d. This command only reports, so it changed nothing. ", l.name, old.have, old.want)
-	if w := l.undecided(""); w != "" {
-		text += "Don't start the server yet: " + w
+	if w := l.undecided(true); w != "" {
+		text += w
 	} else {
 		text += "Start the server on this version: it upgrades " + l.name + " and keeps a copy first."
 	}

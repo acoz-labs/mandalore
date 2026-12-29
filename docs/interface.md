@@ -70,6 +70,18 @@ envelope; the 2.0 skill has no such guidance. The
 [synthetic presentation checks](evidence/mcp-rendering/README.md) are 1.x
 engineering history.
 
+## Warnings
+
+A CLI command that only reports can add a top-level `warnings` list of strings beside
+`result` or `error`, and prints each to stderr as `warning: TEXT`. It is absent when
+there is nothing to warn about, and doesn't change the exit code. It says what the result
+may lack, such as saves in a leftover write-ahead log the command couldn't place, or
+records missing from a stale search index
+([Commands that only report](server.md#commands-that-only-report)). With `--format text`
+the warning is on stderr only.
+
+## Version
+
 `mandalore version` is read-only and does not need a signet. It reports
 the runtime version, source commit (empty for an unstamped development build),
 actual Go version, OS/architecture, protocol, and the signet read/write
@@ -377,13 +389,16 @@ reaches 3.0 through `mandalore migrate from-2x`.
   what disagreed.
 - `mandalore signet export FILE --out ARCHIVE` writes the signet at `FILE` to
   a new portable archive, from one consistent snapshot, so it can run beside
-  the server. `mandalore signet import ARCHIVE --into DIR` loads one into a
+  the server. The archive gets its name only when it is complete, and never replaces
+  a file that has the name by then. `mandalore signet import ARCHIVE --into DIR` loads one into a
   new `DIR/signet.db`, checking every hash and count, and never merges into an
   existing signet. Both print the signet ID and each table's row count; the
   format, and what it leaves out, is in [the export format](signet-export-format.md).
   Export first runs the whole-graph check and reports it as `validation`
-  (`clean`, or `failed; run mandalore signet check on the signet`), but always
-  writes the archive. Import refuses an archive whose graph fails validation
+  (`clean`, or `failed; run mandalore signet check on the signet`). It writes the
+  archive either way, except when no server runs and it read a leftover `-wal` with
+  content: a failed check then exits 1 with `signet.export_failed` and no archive.
+  Import refuses an archive whose graph fails validation
   with `signet.import_failed`.
 
 Migration from 2.x:
@@ -515,7 +530,8 @@ each 3.x item 4.0 removed, is the system's: actor `Mandalore`, harness `mandalor
 | `client.unenrolled` | 1 | Server only: the client's device record in `signet.db` is damaged; nothing was written, and a retry won't help. [Restore a copy from before the damage](server.md#a-damaged-device-record) |
 | `operation.cancelled` | 130 | Cancelled before execution, or an interrupted read/server |
 | `signet.unavailable`, `store.invalid` | 1 | Inspect the configuration and the signet; no automatic repair |
-| `signet.schema_older` | 1 | `call` refused a signet on an older schema and changed nothing; start the server on this binary first, which upgrades it |
+| `signet.schema_older` | 1 | `call` refused a signet on an older schema and changed nothing; start the server on this binary first, which upgrades it. A reading operation's message says when a leftover write-ahead log must be settled before that start |
+| `backup.live_unreadable` | 1 | `backup drill` couldn't read the live signet safely, for example beside another file's write-ahead log. Nothing was drilled or recorded |
 | `operation.io`, `output.invalid` | 1 | Inspect I/O/output failure and any possible partial write |
 
 Errors include `retryable`, `write_may_have_occurred` and `inspect_before_retry`.

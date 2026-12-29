@@ -143,6 +143,24 @@ A database not named `*.db` has its own name there instead. Delete them only whe
 [no saves need recovering](server.md#a-database-replaced-beside-its-old-write-ahead-log).
 Pre-upgrade copies (`*.db.pre-v*`) can hold the same text and never expire.
 
+## Copies a killed command leaves
+
+Two commands write a signet's contents outside it while they run, and remove or rename
+the file when they end. Killed with SIGKILL, or by a power cut, they leave it, and
+nothing deletes it later:
+
+- `mandalore eval replay` works on a copy in `/tmp/mandalore-replay-*`;
+- `mandalore signet export` writes `.NAME.partial-*` beside the archive's final name.
+
+With neither command running, find them with:
+
+```sh
+find /tmp/ -maxdepth 1 -name 'mandalore-replay-*'
+find DIR -maxdepth 1 -name '.*.partial-*'
+```
+
+`DIR` is the folder the archive was going to.
+
 ## Scoped export and derived redaction
 
 This section describes 2.x's scoped report export, which 3.0 removed; a 2.x
