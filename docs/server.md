@@ -1960,7 +1960,9 @@ configured; nothing else was tried.
 
 For a `signet.db` the [`last write`
 check](#a-signetdb-older-than-the-last-write-served) usually warns of the missing saves,
-but it doesn't name the copy. It stays silent when:
+and names the copy by the part of its file name from `crash-wal` to the time, if the copy
+is still there and only one can be meant. On a stopped server, `server status` shows the
+last stored text, which can name a copy moved since. The check stays silent when:
 
 - every lost save was made in about the last second before the crash; or
 - the log of `upkeep.db`, where the server records the last write, was damaged too.
@@ -1989,7 +1991,8 @@ When it starts on a `signet.db` that lacks that write, it starts and serves as
 usual, but warns in its log and in the `last write` check, which
 `signet_status`, `server status` and a session start show. `/healthz` says
 `warn`, still with status 200. The warning gives the time of the missing write
-and of the newest save the file held then.
+and of the newest save the file held then. If a [`crash-wal`
+copy](#a-damaged-log-after-a-crash) may hold the missing write, it names that too.
 
 - **You restored an older copy on purpose:** there is nothing to do. The warning
   ends by itself after 7 days, and its text says when.

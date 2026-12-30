@@ -190,7 +190,7 @@ func (s *Server) compareWrites(ctx context.Context, g *signet, signet *sql.DB, u
 	for _, w := range recorded {
 		if !w.present && !w.missing.Valid && !g.last.noticed {
 			g.last.noticed = true
-			s.log.Printf("warning: %s", missingNotice(g.config.Slug, w.at, found.UnixNano(), newestSave))
+			s.log.Printf("warning: %s", s.missingNotice(g.config.Slug, w.at, found.UnixNano(), newestSave))
 		}
 	}
 	err := s.upkeep.DB.TransactWithin(ctx, time.Until(until), func(tx *sql.Tx) error {
@@ -231,7 +231,8 @@ func noticeEnded(since int64, now time.Time) bool {
 // missingWrites is the notice for the writes a start found missing from g in
 // the last 7 days: the latest in full and how many earlier ones there are;
 // "" with none. The latest is the last row: each last write is inserted after
-// the one before it, and a clock can move back. It holds the slug and times only.
+// the one before it, and a clock can move back. It holds the slug, times and
+// at most part of a copy's name.
 func (s *Server) missingWrites(ctx context.Context, g *signet) (string, error) {
 	var at, since int64
 	var newestSave sql.NullInt64
@@ -245,7 +246,7 @@ func (s *Server) missingWrites(ctx context.Context, g *signet) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	notice := missingNotice(g.config.Slug, at, since, newestSave)
+	notice := s.missingNotice(g.config.Slug, at, since, newestSave)
 	if n > 1 {
 		notice += fmt.Sprintf(" Earlier notices still standing: %d.", n-1)
 	}
@@ -254,15 +255,21 @@ func (s *Server) missingWrites(ctx context.Context, g *signet) (string, error) {
 
 // missingNotice says what a start found at since: that a signet lacks the
 // write made at. It says "write" for what is missing, which may be a
-// client's enrolment, not a save.
-func missingNotice(slug string, at, since int64, newestSave sql.NullInt64) string {
+// client's enrolment, not a save. It names the crash copy that may hold the
+// write (#518), but not one that goes before the check's next run or two: the
+// text is stored.
+func (s *Server) missingNotice(slug string, at, since int64, newestSave sql.NullInt64) string {
 	utc := func(ns int64) string { return time.Unix(0, ns).UTC().Format("2006-01-02 15:04:05 UTC") }
 	present := "it held no saves when the server found this"
 	if newestSave.Valid {
 		present = "the newest save it held when the server found this was made " + utc(newestSave.Int64)
 	}
-	return fmt.Sprintf("signet %s's database lacks the last write this server recorded for it, made %s; %s. This is expected after a deliberate restore of an older copy. If nobody restored one, writes were lost: see docs/server.md. The notice ends %s, or at a start with that write back.",
-		slug, utc(at), present, utc(since+int64(lastWriteNotice)))
+	kept := ""
+	if name, until := s.leftovers[slug].CrashCopy(time.Unix(0, at), time.Unix(0, since), s.now().Add(2*time.Minute)); name != "" {
+		kept = fmt.Sprintf(" An older write-ahead log may hold what is missing: a copy of it is beside the database, in the file with %s in its name. Before anything else, keep a copy of that file elsewhere: the server deletes it 7 days after it was made (%s), or sooner after more crashes.", name, utc(until.UnixNano()))
+	}
+	return fmt.Sprintf("signet %s's database lacks the last write this server recorded for it, made %s; %s. This is expected after a deliberate restore of an older copy. If nobody restored one, writes were lost: see docs/server.md.%s The notice ends %s, or at a start with that write back.",
+		slug, utc(at), present, kept, utc(since+int64(lastWriteNotice)))
 }
 
 // lastWriteHealth is the last write task for one signet.

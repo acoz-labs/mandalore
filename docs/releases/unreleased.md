@@ -132,6 +132,9 @@ backs up as before.
 - If nobody restored one, writes were lost:
   [what to do](../server.md#a-signetdb-older-than-the-last-write-served). That
   section also lists the losses the server can't see.
+- If a kept copy of an older write-ahead log may hold the missing write, the warning
+  names it, says when it is deleted, and says to keep a copy of it elsewhere first
+  ([#518](https://github.com/acoz-labs/mandalore/issues/518)).
 - `/healthz` says `warn` meanwhile, still with status 200.
 - The record is a new table in `upkeep.db`. The schema doesn't change, and 4.1.0 and
   4.0.2 ignore the table after a rollback.

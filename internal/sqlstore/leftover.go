@@ -433,6 +433,20 @@ func (l *Leftover) Standing(now time.Time) *Replaced {
 	return r
 }
 
+// CrashCopy names, by kind and time, the crash copy that may hold a write made
+// at made and found missing at found, and says when it goes. An older copy
+// can't hold it, and a newer one is of a later log. It returns "" when none or
+// several fit, or when the one that does has gone by then.
+func (l *Leftover) CrashCopy(made, found, then time.Time) (name string, until time.Time) {
+	fit := slices.DeleteFunc(ofKind(l.copies(), copyCrash), func(c leftCopy) bool {
+		return !c.start.After(made) || c.start.After(found)
+	})
+	if len(fit) != 1 || expired(fit[0], then) {
+		return "", until
+	}
+	return copyCrash + "." + fit[0].start.Format(copyStamp), fit[0].start.Add(crashAge)
+}
+
 func expired(c leftCopy, now time.Time) bool {
 	age := otherAge
 	if c.kind == copyCrash {

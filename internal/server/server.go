@@ -527,6 +527,12 @@ func (s *Server) Start(ctx context.Context) {
 		if task.Name == taskLastWrite && !s.comparedWrites(task.Scope) {
 			continue
 		}
+		if task.Name == taskLastWrite {
+			// Stored before anything is served, as the stored notice may name a
+			// copy this start deleted (#518). The run below tries a failure again.
+			r := task.Run(ctx)
+			_ = s.upkeep.SetHealth(ctx, task.Scope, task.Name, r.State, r.Message, s.now().UnixNano())
+		}
 		if err := sched.DueNow(ctx, task.Name, task.Scope); err != nil {
 			s.log.Printf("upkeep: cannot schedule the start-time %s check", task.Name)
 		}
