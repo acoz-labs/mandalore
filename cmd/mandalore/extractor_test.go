@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,4 +62,5 @@ func TestServersExtractorReadsText(t *testing.T) {
 	if !strings.Contains(string(raw), `"text":"`+text+`"`) {
 		t.Fatalf("the server's extractor read other text: %s", raw)
 	}
+	r.end(syscall.SIGTERM) // a killed server leaves its extractor compiling PDFium
 }

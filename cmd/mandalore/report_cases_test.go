@@ -279,7 +279,11 @@ func TestReportsBesideARunningServer(t *testing.T) {
 					break
 				}
 			}
-			_ = next.Process.Signal([]os.Signal{syscall.SIGTERM, syscall.SIGKILL}[i%2])
+			if i%2 == 1 {
+				killServer(t, next)
+				continue
+			}
+			_ = next.Process.Signal(syscall.SIGTERM)
 			_ = next.Wait()
 		}
 	}()
