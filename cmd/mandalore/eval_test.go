@@ -132,6 +132,9 @@ func TestEvalWithAnEmbedder(t *testing.T) {
 	sum := sha256.Sum256([]byte("synthetic model"))
 	record := filepath.Join(dir, "record.json")
 	bin := embedtest.Binary(t, dir, map[string]any{"record": record})
+	// eval puts the embedder's socket under TMPDIR, which can be too long. Set
+	// after Binary, whose first call builds the fake there for every test.
+	t.Setenv("TMPDIR", dir)
 	write := func(name string, v any) string {
 		p := filepath.Join(dir, name)
 		data, _ := json.Marshal(v)
