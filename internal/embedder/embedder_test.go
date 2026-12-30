@@ -282,7 +282,7 @@ func TestSocketPathMustFit(t *testing.T) {
 	}
 	dir := shortDir(t)
 	model, sum := fakeModel(t, dir)
-	if _, err := NewSupervisor(&Config{Binary: "/bin/false", Model: model, ModelSHA256: sum}, long); err == nil || !strings.Contains(err.Error(), "state_dir") {
+	if _, err := NewSupervisor(&Config{Binary: "/bin/false", Model: model, ModelSHA256: sum}, long); err == nil || err.Error() != "the embedder's socket path is 111 bytes, over the 103 a Unix socket allows; use a shorter state_dir" {
 		t.Errorf("supervisor with a long state directory: %v", err)
 	}
 	if p, err := SocketPath("/var/lib/mandalore"); err != nil || len(p) > MaxSocketPath {

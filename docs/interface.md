@@ -390,7 +390,13 @@ reaches 3.0 through `mandalore migrate from-2x`.
 - `mandalore signet export FILE --out ARCHIVE` writes the signet at `FILE` to
   a new portable archive, from one consistent snapshot, so it can run beside
   the server. The archive gets its name only when it is complete, and never replaces
-  a file that has the name by then. `mandalore signet import ARCHIVE --into DIR` loads one into a
+  a file that has the name by then. A filesystem with no rename that refuses a taken
+  name (exFAT, some network ones) can't promise that: export claims the name with an
+  empty file, then puts the archive in its place. A kill between the two leaves the
+  empty file, and what another program writes into it in that instant is lost. An empty
+  leftover holds nothing and the signet is unchanged: delete it and export again, as
+  export refuses a taken name. The kill leaves its [working files](privacy.md#copies-a-killed-command-leaves) too.
+  `mandalore signet import ARCHIVE --into DIR` loads one into a
   new `DIR/signet.db`, checking every hash and count, and never merges into an
   existing signet. Both print the signet ID and each table's row count; the
   format, and what it leaves out, is in [the export format](signet-export-format.md).

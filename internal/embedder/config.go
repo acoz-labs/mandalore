@@ -160,11 +160,22 @@ const MaxSocketPath = 103
 // JudgeContext is the second stage's context per question, in tokens.
 const JudgeContext = 2048
 
+// SocketTooLong is a model's socket path over MaxSocketPath. Its text is the
+// server's; mandalore eval, which has no state_dir, gives its own advice.
+type SocketTooLong struct {
+	Model string
+	Bytes int
+}
+
+func (e *SocketTooLong) Error() string {
+	return fmt.Sprintf("the %s's socket path is %d bytes, over the %d a Unix socket allows; use a shorter state_dir", e.Model, e.Bytes, MaxSocketPath)
+}
+
 // judgeSocketPath is the second stage's socket under state_dir.
 func judgeSocketPath(stateDir string) (string, error) {
 	p := filepath.Join(stateDir, "judge", "judge.sock")
 	if len(p) > MaxSocketPath {
-		return "", fmt.Errorf("the second stage's socket path is %d bytes, over the %d a Unix socket allows; use a shorter state_dir", len(p), MaxSocketPath)
+		return "", &SocketTooLong{"second stage", len(p)}
 	}
 	return p, nil
 }
@@ -175,7 +186,7 @@ func judgeSocketPath(stateDir string) (string, error) {
 func SocketPath(stateDir string) (string, error) {
 	p := filepath.Join(stateDir, "embedder", "embed.sock")
 	if len(p) > MaxSocketPath {
-		return "", fmt.Errorf("the embedder's socket path is %d bytes, over the %d a Unix socket allows; use a shorter state_dir", len(p), MaxSocketPath)
+		return "", &SocketTooLong{"embedder", len(p)}
 	}
 	return p, nil
 }

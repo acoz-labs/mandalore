@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,9 @@ var renameNew = memory.RenameNew
 
 // nameArchive gives a finished archive its name, unless something has it. A
 // filesystem without such a rename (exFAT, some network ones) gets an empty
-// file first, which claims the name and which the archive then replaces.
+// file first, which claims the name and which the archive then replaces. There,
+// a kill in between leaves the empty file, and what another program writes into
+// it by then is lost.
 func nameArchive(from, to string) error {
 	err := renameNew(from, to)
 	if !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOSYS) {
@@ -100,9 +103,8 @@ func runSignetExport(args []string, out, errout io.Writer) int {
 		return bad(out, usage)
 	}
 	refuse := func(message string) api.Envelope { return api.Failure("signet.export_failed", message, false) }
-	const taken = "Cannot create the archive; it must be a new file."
 	if _, err := os.Lstat(*to); err == nil {
-		return emit(out, refuse(taken))
+		return emit(out, refuse("Cannot create the archive; it must be a new file."))
 	}
 	var warnings sqlstore.Warnings
 	store, log, err := memory.OpenReportDB(args[0], filepath.Base(args[0]), "")
@@ -126,10 +128,18 @@ func runSignetExport(args []string, out, errout io.Writer) int {
 		validation = "failed; run mandalore signet check on the signet"
 	}
 	// Entries are staged beside the archive, which this command owns. It gets
-	// its name only when it is complete, so a killed export leaves none.
+	// its name only when it is complete, so a killed export leaves none
+	// (but see nameArchive).
 	file, err := os.CreateTemp(filepath.Dir(*to), ".mandalore-export-*.partial") // 0600
 	if err != nil {
-		return report(out, errout, warnings, refuse(taken))
+		why := "its folder doesn't exist."
+		if !errors.Is(err, fs.ErrNotExist) {
+			if cause := (*fs.PathError)(nil); errors.As(err, &cause) {
+				err = cause.Err // the whole text names the staged file
+			}
+			why = "a file can't be made in its folder: " + err.Error() + "."
+		}
+		return report(out, errout, warnings, refuse("Cannot create the archive: "+why))
 	}
 	m, err := portable.ExportStore(context.Background(), store.DB(), file, filepath.Dir(*to), warnings)
 	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
