@@ -99,6 +99,13 @@ func runEval(args []string, out, errout io.Writer) int {
 		var stop func()
 		engine, model, stop, err = hybridEngine(m, *embedderFile, *gate == "fitted", *secondStage, work)
 		if err != nil {
+			if long := (*embedder.SocketTooLong)(nil); errors.As(err, &long) {
+				whose := "its"
+				if long.Model != "embedder" {
+					whose = "the " + long.Model + "'s"
+				}
+				err = fmt.Errorf("%s socket path is %d bytes, over the %d a Unix socket allows; set TMPDIR to a shorter folder, such as /tmp", whose, long.Bytes, embedder.MaxSocketPath)
+			}
 			return report(out, errout, warnings, api.Failure("eval.failed", "Cannot run the embedder: "+err.Error(), false))
 		}
 		defer stop()

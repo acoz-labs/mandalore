@@ -210,3 +210,7 @@ was replaced. `docs/server.md` has
   root can use it. A kill can leave it there; leave it out when copying the folder.
 - `mandalore adopt` no longer says to wait two minutes before running `server status`.
 - An older server never answers, so its row says "Not checked for this answer".
+
+## `mandalore eval` names TMPDIR when its embedder's socket path is too long
+
+The message now says to set a shorter `TMPDIR`, not `state_dir` ([#525](https://github.com/acoz-labs/mandalore/issues/525)).

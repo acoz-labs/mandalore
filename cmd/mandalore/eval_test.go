@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -278,6 +279,20 @@ func TestEvalSignetProbes(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(sig.Database); !bytes.Equal(before, after) {
 		t.Error("eval --signet changed the signet")
+	}
+	// A TMPDIR too long for the embedder's socket: the advice is about TMPDIR.
+	set, model := filepath.Join(dir, "set.json"), filepath.Join(dir, "embedder.json")
+	os.WriteFile(set, []byte(smallSet), 0600)
+	os.WriteFile(model, []byte(`{"binary": "/absent", "model": "/absent.gguf", "model_sha256": "`+strings.Repeat("0", 64)+`"}`), 0600)
+	long := filepath.Join(dir, strings.Repeat("d", 90))
+	os.Mkdir(long, 0700)
+	t.Setenv("TMPDIR", long)
+	advice := regexp.MustCompile(`^Cannot run the embedder: its socket path is \d{3} bytes, over the 103 a Unix socket allows; set TMPDIR to a shorter folder, such as /tmp$`)
+	for _, from := range [][]string{{"--set", set}, {"--signet", sig.Database}} {
+		v := runEvalCLI(t, append(from, "--embedder", model, "--out", filepath.Join(dir, "long"))...)
+		if errorCode(v) != "eval.failed" || !advice.MatchString(v["error"].(map[string]any)["message"].(string)) {
+			t.Errorf("%s with a long TMPDIR: %v", from[0], v)
+		}
 	}
 	inside, err := filepath.Abs(filepath.Join("..", "..", "eval-signet-results"))
 	if err != nil {
