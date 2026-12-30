@@ -582,6 +582,23 @@ func TestAnExportIsNamedWhenComplete(t *testing.T) {
 			imported(t, archive)
 		}
 	}
+
+	// There, the archive's own rename can fail once the name is claimed: here,
+	// because the staged file is gone. The claim goes too.
+	renameNew = func(from, _ string) error {
+		if err := os.Remove(from); err != nil {
+			t.Error(err)
+		}
+		return syscall.ENOTSUP
+	}
+	dir := t.TempDir()
+	out, code := cli(t, []string{"signet", "export", l.signet(), "--out", filepath.Join(dir, "archive.tar.zst")}, "")
+	if code != 1 || out.Error.Code != "signet.export_failed" {
+		t.Errorf("a failed rename: %d %+v", code, out.Error)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("a failed rename left %v (%v)", left, err)
+	}
 }
 
 // from380 puts v3.8.0's canvas fixture at the scene's signet: schema 12.

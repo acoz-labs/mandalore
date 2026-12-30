@@ -56,6 +56,43 @@ func TestSignetExportAndImportCommands(t *testing.T) {
 	}
 }
 
+// A refused archive path says what is wrong: the name is taken, or the folder
+// can't hold a new file.
+func TestSignetExportSaysWhyItCantCreateTheArchive(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "signet.db")
+	if v, code := cli(t, []string{"signet", "create", "--to", src, "--name", "Synthetic", "--device-label", "Synthetic server"}, ""); code != 0 || !v.OK {
+		t.Fatalf("create: %d %+v", code, v)
+	}
+	taken := filepath.Join(dir, "taken")
+	if err := os.WriteFile(taken, []byte("someone else's"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	readOnly := filepath.Join(dir, "read-only")
+	if err := os.Mkdir(readOnly, 0500); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, to, message string }{
+		{"a taken name", taken, "Cannot create the archive; it must be a new file."},
+		{"a missing folder", filepath.Join(dir, "missing", "archive.tar.zst"), "Cannot create the archive: its folder doesn't exist."},
+		{"a file as the folder", filepath.Join(taken, "archive.tar.zst"), "Cannot create the archive: a file can't be made in its folder: not a directory."},
+		{"a read-only folder", filepath.Join(readOnly, "archive.tar.zst"), "Cannot create the archive: a file can't be made in its folder: permission denied."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.name == "a read-only folder" && os.Geteuid() == 0 {
+				t.Skip("root can write there")
+			}
+			v, code := cli(t, []string{"signet", "export", src, "--out", c.to}, "")
+			if code != 1 || v.OK || v.Error.Code != "signet.export_failed" || v.Error.Message != c.message {
+				t.Errorf("%d %+v", code, v.Error)
+			}
+		})
+	}
+	if got, err := os.ReadFile(taken); err != nil || string(got) != "someone else's" {
+		t.Errorf("the file with the taken name: %q %v", got, err)
+	}
+}
+
 // Export of a signet with a graph fault still writes the archive and says
 // the check failed; import refuses that archive, so the fault never becomes
 // a live signet (#301).
