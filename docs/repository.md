@@ -313,6 +313,8 @@ Document any required deviation in `docs/development.md`.
   servers. It has two steps now, `^Test[ST]` (228.5 s) and the rest (248.4 s), at load
   averages of 3 to 4. In that first run `internal/server`'s slowest steps, `^TestL` and
   `^Test[M-P]`, took 338.9 s and 337.0 s, with planted breaks running beside them.
+  With #520's fix they took 229.8 s and 246.6 s at load averages of 2 to 4, against
+  228.0 s and 250.7 s before it: the suite copies it stopped weren't what made them long.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.
@@ -322,6 +324,16 @@ Document any required deviation in `docs/development.md`.
   killed mid-run (a timeout, a stopped `bin/ci`) skips its cleanups and
   leaves fake `llama-server` children and `/tmp/me*` directories: check
   with `ps` and stop each by its PID (#296 PR 3).
+- A server a test starts runs its own binary as `extract` for text, with only
+  `GOMAXPROCS` in the environment: no mark a test sets arrives, and no `TMPDIR`, so what
+  that child leaves is in `/tmp`, wherever `TMPDIR` points. A package whose tests start
+  servers answers `extract` in its `TestMain`, or the child runs the suite again:
+  `cmd/mandalore` left 126 folders a run that way (#520). A test that starts its own
+  binary checks that it isn't inside such a copy, or a break in `TestMain` starts copies
+  without end.
+- On macOS a killed server's extractor child lives on (Linux kills it): under `-race` for
+  up to 25 s, and one wrote PDFium's cache into a test folder already removed. A
+  `cmd/mandalore` test kills a server with `killServer`, which stops the child too (#520).
 - Latency asserts in `bin/ci` assert only the bound the spec sets (the warm
   path); everything else gets a loose tripwire. Post-write p95 runs near
   300 ms under load. `memory_compile`'s 200 ms p95 is the exception: load

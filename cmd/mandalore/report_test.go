@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -191,9 +192,44 @@ func (r *running) end(sig syscall.Signal) {
 		if r.session != nil {
 			_ = r.session.Close()
 		}
+		if sig == syscall.SIGKILL {
+			killServer(r.t, r.cmd)
+			return
+		}
 		_ = r.cmd.Process.Signal(sig)
 		_ = r.cmd.Wait()
 	})
+}
+
+// killServer kills a server and, on macOS, the extractor's child it leaves
+// (Linux kills that one itself). A left child goes on compiling PDFium, and
+// writes it into the server's state folder after the test has removed that
+// (#520). Stopped first, the server starts no other child, and a listed one's
+// PID isn't reused.
+func killServer(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	var children []int
+	// An ended server's PID may be another process's by now, so no lookup then.
+	if runtime.GOOS == "darwin" && cmd.Process.Signal(syscall.SIGSTOP) == nil {
+		list, err := exec.Command("/bin/ps", "-axo", "pid=,ppid=").Output()
+		if err != nil {
+			t.Errorf("ps: %v", err)
+		}
+		for line := range strings.Lines(string(list)) {
+			var pid, parent int
+			if n, _ := fmt.Sscan(line, &pid, &parent); n == 2 && pid > 1 && parent == cmd.Process.Pid {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+				children = append(children, pid)
+			}
+		}
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	for _, pid := range children {
+		for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 }
 
 func (r *running) call(tool string, args any) *sdk.CallToolResult {
