@@ -721,9 +721,7 @@ func TestLastWriteNoticeExpires(t *testing.T) {
 	}
 	r.offset.Store(int64(lastWriteNotice + time.Second))
 	// The scheduler keeps the wall clock: make the check due.
-	if _, err := r.s.upkeep.DB.Writer.Exec("UPDATE jobs_schedule SET next_run_at = 0 WHERE task = ?", taskLastWrite); err != nil {
-		t.Fatal(err)
-	}
+	runAgain(t, r.s, taskLastWrite, "a")
 	eventually(t, 10*time.Second, "the end of the notice", state(serverdb.HealthOK))
 	if text := begin(); strings.Contains(text, taskLastWrite) {
 		t.Fatalf("session start after the end:\n%s", text)
