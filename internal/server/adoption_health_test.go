@@ -170,12 +170,9 @@ func TestAdoptionSourcesHealthSurfaces(t *testing.T) {
 			t.Fatal("a pull of a missing folder succeeded")
 		}
 	}
-	sched := &upkeep.Scheduler{State: s.upkeep}
 	checkState := func(want string) serverdb.HealthRow {
 		t.Helper()
-		if err := sched.DueNow(context.Background(), taskAdoptionSources, slug); err != nil {
-			t.Fatal(err)
-		}
+		runAgain(t, s, taskAdoptionSources, slug)
 		var row serverdb.HealthRow
 		eventually(t, 10*time.Second, "the adoption-sources check "+want, func() bool {
 			rows, err := s.upkeep.Health(context.Background())
