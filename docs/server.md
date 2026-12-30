@@ -1953,15 +1953,15 @@ the same goes for it.
 
 **The start can also leave `signet.db` with fewer saves than it held before,** because
 SQLite can write older pages from a damaged log over newer ones. The integrity check
-usually still says ok, but it can fail then, or the server may not start ("cannot open
-its database for serving"). The copy is only the log, not the database as it was. If
-either happens, stop the service, as a service manager would keep trying to start it,
-and keep every file. Then use a [backup](#backup) or ask for help as below. This was seen
-on macOS with no backup configured; nothing else was tried.
+can fail, or the server may not start ("cannot open its database for serving"). The copy
+is only the log, not the database as it was. If either happens, stop the service, as a
+service manager would keep trying to start it, and keep every file. Then use a
+[backup](#backup) or ask for help as below. This was seen on macOS with no backup
+configured; nothing else was tried.
 
 For a `signet.db` the [`last write`
 check](#a-signetdb-older-than-the-last-write-served) usually warns of the missing saves,
-but it doesn't name the copy. It stays silent when:
+but it doesn't mention the copy. It stays silent when:
 
 - every lost save was made in about the last second before the crash; or
 - the log of `upkeep.db`, where the server records the last write, was damaged too.
@@ -1970,12 +1970,13 @@ If it warns and nobody restored an older copy, or saves from just before a crash
 missing:
 
 1. **Copy the `crash-wal` file somewhere else at once.** Take the one from the first
-   start after that crash. The server deletes a `crash-wal` after at most 7 days, or
-   sooner once there are 3 newer ones. Don't judge it by counting its saves: a damaged
-   copy shows no more than the server serves.
+   start after that crash whose name starts with the signet database's own file name, as
+   other databases can have a copy with the same time. The server deletes a `crash-wal`
+   after at most 7 days, or sooner once there are 3 newer ones. Don't judge it by
+   counting its saves: a damaged copy shows no more than the server serves.
 2. **Stop the server and copy the database too**, with its `-wal` and `-shm` if they are
    there. Once everything is copied, you can start the server again while you wait for
-   help, unless the integrity check failed.
+   help, unless the integrity check failed or it didn't start.
 3. **Ask for help** in an [issue](https://github.com/acoz-labs/mandalore/issues). Issues
    are public: leave out signet names, paths and hostnames, and never post any of these
    files.
