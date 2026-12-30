@@ -184,6 +184,7 @@ func TestStatusRefusesAnotherSignet(t *testing.T) {
 func TestStatusKeepsARecordedFinding(t *testing.T) {
 	for name, sig := range map[string]syscall.Signal{"killed": syscall.SIGKILL, "frozen": syscall.SIGSTOP} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel() // a frozen server takes 10 seconds each time
 			s, r, _, other := fileScene(t)
 			settled(t, s)
 			put(t, other, s.signet())
@@ -206,7 +207,24 @@ func TestStatusKeepsARecordedFinding(t *testing.T) {
 			if err := os.WriteFile(live, raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if row := filesRow(t, s); row.State != "fail" || !strings.HasPrefix(row.Message, notChecked) || !strings.Contains(row.Message, replacedMessage) {
+			row := filesRow(t, s)
+			// Once the record is too old to keep the database unopened, the
+			// error for another signet's file still says what it holds.
+			report["written_at"] = time.Now().Add(-time.Hour).UnixNano()
+			raw, _ = json.Marshal(report)
+			if err := os.WriteFile(live, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			got := runProgram(t, "", "server", "status", "--config", s.config())
+			if sig == syscall.SIGKILL { // the log left beside the other file refuses first (#514)
+				if got.code != 1 || strings.Contains(got.stdout, "found no change") {
+					t.Errorf("with an old record: exit %d: %s", got.code, got.stdout)
+				}
+			} else if got.code != 1 || strings.Contains(got.stdout, "found no change") || got.out.Error == nil ||
+				!strings.Contains(got.out.Error.Message, "database holds another signet. "+notChecked) || !strings.HasSuffix(got.out.Error.Message, replacedMessage) {
+				t.Errorf("with an old record: exit %d: %s", got.code, got.stdout)
+			}
+			if row.State != "fail" || !strings.HasPrefix(row.Message, notChecked) || !strings.Contains(row.Message, replacedMessage) {
 				t.Errorf("%+v", row)
 			}
 		})
@@ -217,6 +235,7 @@ func TestStatusKeepsARecordedFinding(t *testing.T) {
 func TestStatusWithoutAnAnswer(t *testing.T) {
 	for name, sig := range map[string]syscall.Signal{"stopped": syscall.SIGTERM, "killed": syscall.SIGKILL, "frozen": syscall.SIGSTOP} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel() // a frozen server takes 10 seconds each time
 			s, r, _, other := fileScene(t)
 			settled(t, s)
 			if sig == syscall.SIGSTOP {

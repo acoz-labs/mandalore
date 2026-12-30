@@ -448,22 +448,18 @@ func (h statusHold) row(scope string, at time.Time) serverdb.HealthRow {
 	return serverdb.HealthRow{Scope: scope, Check: taskDatabaseFiles, State: serverdb.HealthFail, Since: at.UnixNano(), Message: msg + filesAdvice(append(slices.Clone(h.found), h.missing...))}
 }
 
-// setRow puts the database files row for a scope among its health rows, which
-// are in the order of their names. hold is what is known to be wrong there.
-func (f filesKnown) setRow(rows []serverdb.HealthRow, scope string, hold *statusHold, now time.Time) []serverdb.HealthRow {
-	i, had := slices.BinarySearchFunc(rows, taskDatabaseFiles, func(h serverdb.HealthRow, name string) int { return strings.Compare(h.Check, name) })
-	var last *serverdb.HealthRow // the minute's, if it can be read
-	if had {
-		last = &rows[i]
+// filesRow is the minute's database files row for a scope, nil for none.
+func filesRow(rows []serverdb.HealthRow, scope string) *serverdb.HealthRow {
+	for i, h := range rows {
+		if h.Scope == scope && h.Check == taskDatabaseFiles {
+			return &rows[i]
+		}
 	}
-	row := f.row(scope, last, hold, now)
-	if had {
-		rows[i] = row
-		return rows
-	}
-	return slices.Insert(rows, i, row)
+	return nil
 }
 
+// row is the database files row for a scope. last is the minute's, and hold
+// what is known to be wrong there now.
 func (f filesKnown) row(scope string, last *serverdb.HealthRow, hold *statusHold, now time.Time) serverdb.HealthRow {
 	checked := f.record.WrittenAt
 	row := serverdb.HealthRow{Scope: scope, Check: taskDatabaseFiles}
@@ -492,30 +488,39 @@ func (f filesKnown) row(scope string, last *serverdb.HealthRow, hold *statusHold
 		out.LastOK, out.Message = row.LastOK, message+out.Message
 		return out
 	}
-	const advice = "found a problem, and its advice is for a server that is still running: "
-	of := f.covers(scope)
-	var found []liveFinding // in a record too old to say a server runs
+	if problem := f.problem(scope, last); problem != "" {
+		since(serverdb.HealthFail, checked)
+		row.Message = message + problem
+	} else {
+		since(serverdb.HealthWarn, now.UnixNano())
+		row.Message = message + f.lastCheck(scope, last) + " " + f.none.next()
+	}
+	return row
+}
+
+// problem is what the last check of a scope found wrong, with its advice, or
+// "" when it found nothing. last is the scope's row in upkeep.db, which also
+// holds what status itself has no words for.
+func (f filesKnown) problem(scope string, last *serverdb.HealthRow) string {
+	var found []liveFinding
 	for _, x := range f.record.Findings {
 		if x.Scope == scope {
 			found = append(found, x)
 		}
 	}
+	at, advice := "at a time that isn't known", ""
+	if len(found) > 0 || f.dropped[scope] {
+		at = "at " + utcTime(f.record.WrittenAt)
+	}
 	switch {
 	case len(found) > 0:
-		since(serverdb.HealthFail, checked)
-		row.Message = message + "The last check recorded, at " + utcTime(checked) + ", " + advice + filesMessage(found)
+		advice = filesMessage(found)
 	case last != nil && last.State == serverdb.HealthFail:
-		at := "at a time that isn't known"
-		if of {
-			at = "at " + utcTime(checked)
-		}
-		since(serverdb.HealthFail, last.Since)
-		row.Message = message + "The last check recorded, " + at + ", " + advice + last.Message
+		advice = last.Message
 	default:
-		since(serverdb.HealthWarn, now.UnixNano())
-		row.Message = message + f.lastCheck(scope, last) + " " + f.none.next()
+		return ""
 	}
-	return row
+	return "The last check recorded, " + at + ", found a problem, and its advice is for a server that is still running: " + advice
 }
 
 func utcTime(at int64) string { return time.Unix(0, at).UTC().Format(time.RFC3339) }
@@ -531,12 +536,12 @@ func (f filesKnown) covers(scope string) bool {
 	})
 }
 
-// lastCheck says when a scope's files were last checked and that nothing was
-// found, or that no check is known. last is the scope's row in upkeep.db.
+// lastCheck says when a scope without a problem was last checked, and that
+// nothing was found, or that no check is known.
 func (f filesKnown) lastCheck(scope string, last *serverdb.HealthRow) string {
 	at := int64(0)
 	switch {
-	case f.covers(scope) && f.dropped[scope]:
+	case f.dropped[scope]:
 		return "The last check, at " + utcTime(f.record.WrittenAt) + ", recorded something this command can't show."
 	case f.covers(scope):
 		at = f.record.WrittenAt
@@ -548,12 +553,19 @@ func (f filesKnown) lastCheck(scope string, last *serverdb.HealthRow) string {
 	return "The last check, at " + utcTime(at) + ", found no change; a later change wouldn't show here."
 }
 
-// beside is what to add to "database holds another signet" when a server
-// that is there, or was moments ago, didn't answer: it may hold the file
-// that was there before.
-func (f filesKnown) beside(scope string) string {
-	if f.none == nil || !f.none.running && !(f.fresh && f.covers(scope)) {
+// beside is what to add to "database holds another signet" without an
+// answer: what the last check found wrong, or, when a server is there or was
+// moments ago, that it may hold the file that was there before.
+func (f filesKnown) beside(scope string, last *serverdb.HealthRow) string {
+	if f.none == nil {
 		return ""
 	}
-	return ". Not checked for this answer: " + f.none.reason + ". " + f.lastCheck(scope, nil) + " Don't stop the server or move any file, and run this again."
+	message := ". Not checked for this answer: " + f.none.reason + ". "
+	if problem := f.problem(scope, last); problem != "" {
+		return message + problem
+	}
+	if f.none.running || f.fresh && f.covers(scope) {
+		return message + f.lastCheck(scope, last) + " Don't stop the server or move any file, and run this again."
+	}
+	return ""
 }

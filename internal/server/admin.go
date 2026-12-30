@@ -152,6 +152,7 @@ func readStatus(ctx context.Context, c Config, f filesKnown, w *sqlstore.Warning
 			s.Close()
 		}
 	}()
+	other := "" // the signet whose database holds another one
 	for _, sc := range c.Signets {
 		if held(sc.Slug, roleSignet) {
 			continue
@@ -163,8 +164,9 @@ func readStatus(ctx context.Context, c Config, f filesKnown, w *sqlstore.Warning
 		}
 		stores[sc.Slug] = store
 		w.Add(log)
-		if store.Signet.ID != sc.SignetID {
-			fail(nil, "signet "+sc.Slug+": database holds another signet"+f.beside(sc.Slug))
+		if store.Signet.ID != sc.SignetID && failed == nil {
+			other = sc.Slug
+			fail(nil, "signet "+sc.Slug+": database holds another signet")
 		}
 	}
 	var db *serverdb.Store
@@ -181,18 +183,21 @@ func readStatus(ctx context.Context, c Config, f filesKnown, w *sqlstore.Warning
 	} else if !errors.Is(err, os.ErrNotExist) {
 		fail(nil, "backup state unreadable")
 	}
-	if len(refused) > 0 {
-		return nil, errors.New(strings.Join(refused, " "))
-	}
-	if failed != nil {
-		return nil, failed
-	}
 	var health []serverdb.HealthRow
 	if db != nil {
 		var err error
 		if health, err = db.Health(ctx); err != nil {
-			return nil, errors.New("upkeep health unreadable")
+			fail(nil, "upkeep health unreadable")
 		}
+	}
+	if len(refused) > 0 {
+		return nil, errors.New(strings.Join(refused, " "))
+	}
+	if other != "" {
+		return nil, fmt.Errorf("%w%s", failed, f.beside(other, filesRow(health, other)))
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	out := []SignetStatus{}
 	streams := []SignetStatus{}
@@ -213,12 +218,14 @@ func readStatus(ctx context.Context, c Config, f filesKnown, w *sqlstore.Warning
 				return nil, err
 			}
 			for _, h := range health {
-				if h.Scope == st.Slug {
+				if h.Scope == st.Slug && h.Check != taskDatabaseFiles {
 					st.Health = append(st.Health, h)
 				}
 			}
 		}
-		st.Health = f.setRow(st.Health, st.Slug, holds[st.Slug], now)
+		// Among the rows in the order of their names, as they are stored.
+		at, _ := slices.BinarySearchFunc(st.Health, taskDatabaseFiles, func(h serverdb.HealthRow, name string) int { return strings.Compare(h.Check, name) })
+		st.Health = slices.Insert(st.Health, at, f.row(st.Slug, filesRow(health, st.Slug), holds[st.Slug], now))
 		if i < len(c.Signets) && !held(st.Slug, roleSignet) {
 			adopt, err := adoptList(c.Signets[i], stores[st.Slug])
 			if err != nil {

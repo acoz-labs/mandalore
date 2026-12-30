@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -328,12 +329,20 @@ func TestLiveCheckConfirmsChangesTogether(t *testing.T) {
 // The check waits for no save: neither the signet's lock nor the write lock.
 func TestLiveCheckTakesNoLock(t *testing.T) {
 	c, s := askable(t)
+	for _, l := range s.liveDBs() {
+		// Far past the limit below, or a check that waits for the write lock
+		// would give up in time to pass.
+		if err := l.db.SetWriteWait(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
 	startUntilCleanup(t, context.Background(), s)
+	// The signet's lock first: a holder of it may be about to write.
 	g := s.signets["/mcp"]
-	release := locktest.HoldWriteLock(t, c.Signets[0].Database)
-	defer release()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	release := locktest.HoldWriteLock(t, c.Signets[0].Database)
+	defer release()
 	answer := make(chan string, 1)
 	go func() { answer <- asks(t, c) }()
 	select {
@@ -341,7 +350,7 @@ func TestLiveCheckTakesNoLock(t *testing.T) {
 		if !strings.Contains(a, `"version":1`) {
 			t.Errorf("no answer: %q", a)
 		}
-	case <-time.After(2 * time.Second): // under the store's wait for a write lock
+	case <-time.After(5 * time.Second):
 		t.Error("the check waits for a lock saves take")
 	}
 }
@@ -415,6 +424,166 @@ func TestLiveCheckKeepsAStoppedServersFailingRow(t *testing.T) {
 		t.Errorf("%+v", row)
 	}
 }
+
+// Every text for a question without an answer: each reason, beside each last
+// record, new and old, and each row in upkeep.db; for the row, and for the
+// error when the database holds another signet.
+func TestLiveCheckTextsWithoutAnAnswer(t *testing.T) {
+	c, s := askable(t) // not started: its databases are open, with their logs
+	defer s.Close()
+	ctx := context.Background()
+
+	const (
+		expected = "If the server was stopped on purpose or hasn't started yet, this is expected: its files are checked once it runs. If it may be running, don't stop it or move any file, and run this again."
+		dontStop = "Don't stop the server or move any file, and run this again."
+		other    = "signet a: database holds another signet"
+		problem  = " found a problem, and its advice is for a server that is still running: "
+		replaced = "Recent saves to this signet's database are at risk: its database was replaced while the server held it open. A clean stop won't keep them, and the backup stopped at the change: another program that opens the file now at the path would write into the server's write-ahead log. Don't open the database with any program, and don't SIGKILL the server or reboot the machine. Stop the server cleanly (SIGTERM, allowing 60 seconds), move the file now at the path aside with the -wal and -shm files beside it, and restore the stream with mandalore backup restore, which holds the saves up to the change. See \"A deleted, replaced or moved database file\" in docs/server.md."
+		inUpkeep = "The advice in upkeep.db."
+	)
+	reasons := []struct {
+		name, reason string
+		reply        *string // nil: no server at the socket
+		silent       bool
+		running      bool // a server is known to be there
+	}{
+		{name: "no socket", reason: "no server answered (it may be stopped, starting, stopping or an older version)"},
+		{name: "refused", reason: "no server answered (it may be stopped, starting, stopping or an older version)"},
+		{name: "cut off", reason: "the server closed the question without a full answer", reply: new(string)},
+		{name: "silence", reason: "the server didn't answer within 10 seconds", silent: true, running: true},
+		{name: "unusable", reason: "the server's answer holds something this version doesn't know", reply: ptr(`{"version":2}`), running: true},
+		{name: "not held", reason: "the running server doesn't hold every database in this configuration", reply: ptr(`{"version":1,"databases":[]}`), running: true},
+	}
+	at := func(ago time.Duration) (int64, string) {
+		x := time.Now().Add(-ago)
+		return x.UnixNano(), x.UTC().Format(time.RFC3339)
+	}
+	okAt, okTime := at(2 * time.Hour)
+	finding := func(change string) []liveFinding {
+		return []liveFinding{{Scope: "a", Role: roleSignet, Findings: []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: change}}}}
+	}
+	for _, r := range reasons {
+		_ = os.Remove(c.liveSocket())
+		if r.name != "no socket" {
+			l, _, err := listenLive(c.liveSocket())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.name == "refused" {
+				l.Close()
+			} else {
+				defer l.Close()
+				go func() {
+					if conn, err := l.Accept(); err == nil && r.reply != nil {
+						_, _ = io.WriteString(conn, *r.reply)
+						conn.Close()
+					}
+				}()
+			}
+		}
+		asking, cancel := context.WithTimeout(ctx, 20*time.Second)
+		if r.silent {
+			cancel()
+			asking, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+		}
+		_, none := askLive(asking, c)
+		cancel()
+		if none == nil || none.reason != r.reason {
+			t.Fatalf("%s: %+v", r.name, none)
+		}
+		notChecked, next := "Not checked for this answer: "+r.reason+". ", expected
+		if r.running {
+			next = dontStop
+		}
+		for _, record := range []string{"none", "clean", "replaced", "couldn't be checked"} {
+			for _, age := range []time.Duration{time.Minute, time.Hour} {
+				if record == "none" && age == time.Hour {
+					continue
+				}
+				written, when := at(age)
+				lc := liveCheck{WrittenAt: written, Held: []liveFinding{{Scope: "a", Role: roleSignet}}}
+				switch record {
+				case "replaced":
+					lc.Findings = finding(sqlstore.ChangeReplaced)
+				case "couldn't be checked":
+					lc.Findings = finding(sqlstore.ChangeNotChecked)
+				}
+				_ = os.Remove(c.liveCheckFile())
+				if record != "none" {
+					if err := writeState(c.liveCheckFile(), lc); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, upkeep := range []string{"none", "ok", "fail"} {
+					if _, err := s.upkeep.DB.Writer.Exec("DELETE FROM health"); err != nil {
+						t.Fatal(err)
+					}
+					if upkeep != "none" {
+						if err := s.upkeep.SetHealth(ctx, "a", taskDatabaseFiles, upkeep, inUpkeep, okAt); err != nil {
+							t.Fatal(err)
+						}
+					}
+					fresh := age == time.Minute
+					// What was last known, and whether it is a problem.
+					var known string
+					bad := true
+					switch record + ", upkeep " + upkeep {
+					case "replaced, upkeep none", "replaced, upkeep ok", "replaced, upkeep fail":
+						known = "The last check recorded, at " + when + "," + problem + replaced
+					case "couldn't be checked, upkeep fail":
+						known = "The last check recorded, at " + when + "," + problem + inUpkeep
+					case "none, upkeep fail", "clean, upkeep fail":
+						known = "The last check recorded, at a time that isn't known," + problem + inUpkeep
+					case "none, upkeep none":
+						known, bad = "No earlier check is known.", false
+					case "none, upkeep ok":
+						known, bad = "The last check, at "+okTime+", found no change; a later change wouldn't show here.", false
+					case "clean, upkeep none", "clean, upkeep ok":
+						known, bad = "The last check, at "+when+", found no change; a later change wouldn't show here.", false
+					case "couldn't be checked, upkeep none", "couldn't be checked, upkeep ok":
+						known, bad = "The last check, at "+when+", recorded something this command can't show.", false
+					}
+					state, text, failure := serverdb.HealthFail, notChecked+known, other+". "+notChecked+known
+					if !bad {
+						state, text = serverdb.HealthWarn, notChecked+known+" "+next
+						failure += " " + dontStop
+						if !r.running && !(fresh && record != "none") {
+							failure = other // nothing says a server is there
+						}
+					}
+					if record == "replaced" && fresh {
+						// The database isn't opened, so no error replaces the advice.
+						text, failure = notChecked+"The server reported at "+when+": "+replaced, ""
+					}
+					name := r.name + ", record " + record + " " + age.String() + ", upkeep " + upkeep
+					look := func(c Config) (serverdb.HealthRow, error) {
+						out, err := readStatus(ctx, c, lastKnown(c, none, time.Now()), &sqlstore.Warnings{})
+						if err != nil {
+							return serverdb.HealthRow{}, err
+						}
+						return *filesRow(out[0].Health, "a"), nil
+					}
+					if row, err := look(c); err != nil || row.State != state || row.Message != text {
+						t.Errorf("%s: %v\n got %s %s\nwant %s %s", name, err, row.State, row.Message, state, text)
+					}
+					wrong := c
+					wrong.Signets = slices.Clone(c.Signets)
+					wrong.Signets[0].SignetID = "signet-another"
+					row, err := look(wrong)
+					if failure == "" {
+						if err != nil || row.State != state || row.Message != text {
+							t.Errorf("%s, another signet: %v, %+v", name, err, row)
+						}
+					} else if err == nil || err.Error() != failure {
+						t.Errorf("%s, another signet:\n got %v\nwant %s", name, err, failure)
+					}
+				}
+			}
+		}
+	}
+}
+
+func ptr(s string) *string { return &s }
 
 // An upgrade at start, with its copy, works beside a socket left in the state
 // folder and one in the signet's.

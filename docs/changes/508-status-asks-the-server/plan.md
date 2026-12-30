@@ -93,7 +93,8 @@ server, asked at once. Main exits 1 with an error then, and exits 0 with a `fail
 the `fail` row and the full advice for a replaced file. The release note will say that a script must read the row's state, not the exit code, to notice this.
 Without an answer it still exits 1 with "database holds another signet", since status can't tell a replaced file from a wrong
 `signet_id`. If a server reported the file unchanged in the last 3 minutes, or one took the question and gave no answer that counts, the error adds the last
-check's time, if known, and "Don't stop the server or move any file, and run this again."
+check's time, if known, and "Don't stop the server or move any file, and run this again." If the last check found a problem, however long ago, the error gives
+its time and advice instead. "Found no change" appears only when the last known check found none.
 
 **A problem the server already recorded is kept.** If its minute's check found the replaced file and it then froze or was killed, status shows that finding with
 its advice, as a `fail` row and exit 0, while the record is under 3 minutes old. Main does this now. Status doesn't open that database, so the bare error can't replace the advice.
