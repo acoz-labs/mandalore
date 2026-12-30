@@ -1953,10 +1953,11 @@ the same goes for it.
 
 **The start can also leave `signet.db` with fewer saves than it held before,** because
 SQLite can write older pages from a damaged log over newer ones. The integrity check
-usually still says ok, but it can fail then. The copy is only the log, not the database
-as it was. If the check fails, stop the service and keep every file, then use a
-[backup](#backup) or ask for help as below. This was seen on macOS with no backup
-configured; nothing else was tried.
+usually still says ok, but it can fail then, or the server may not start ("cannot open
+its database for serving"). The copy is only the log, not the database as it was. If
+either happens, stop the service, as a service manager would keep trying to start it,
+and keep every file. Then use a [backup](#backup) or ask for help as below. This was seen
+on macOS with no backup configured; nothing else was tried.
 
 For a `signet.db` the [`last write`
 check](#a-signetdb-older-than-the-last-write-served) usually warns of the missing saves,
