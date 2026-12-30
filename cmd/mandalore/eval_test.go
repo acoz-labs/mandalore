@@ -191,8 +191,11 @@ func TestEvalWithAnEmbedder(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
-	if os.Getenv(asProgram) != "" {
-		main() // this process stands for the installed program (report_test.go)
+	// This process stands for the installed program (report_test.go), or is the
+	// extraction child of a server that does: that one's environment holds only
+	// GOMAXPROCS, so its argument tells (#520).
+	if os.Getenv(asProgram) != "" || len(os.Args) == 2 && os.Args[1] == "extract" {
+		main()
 	}
 	code := m.Run()
 	embedtest.Cleanup()
