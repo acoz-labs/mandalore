@@ -14,6 +14,7 @@ import (
 // tests each of their steps may hold: enough to catch a lopsided split. Every
 // other package runs under -race in bin/ci's one shared step.
 var split = map[string]int{
+	"cmd/mandalore":   15,
 	"internal/backup": 15,
 	"internal/droid":  25,
 	"internal/memory": 75,
@@ -22,7 +23,7 @@ var split = map[string]int{
 
 var (
 	raceLine = regexp.MustCompile(`(?m)^.*\bgo test\b.*-race\b.*$`)
-	stepLine = regexp.MustCompile(`^go test -race -(run|skip) '([^'/]+)' \./(internal/[a-z0-9]+)/$`)
+	stepLine = regexp.MustCompile(`^go test -race -(run|skip) '([^'/]+)' \./((?:cmd|internal)/[a-z0-9]+)/$`)
 	shared   = regexp.MustCompile(`(?m)^packages=\$\(go list \./\.\.\. \| grep -vx((?: -e '[^']+')+)\)\ngo test -race \$packages$`)
 	leftOut  = regexp.MustCompile(` -e '([^']+)'`)
 	// What the race run runs: tests, examples and fuzz seeds, in files

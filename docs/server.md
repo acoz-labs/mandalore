@@ -1599,8 +1599,9 @@ again. A problem already recorded stays `fail`, with its advice.
 
 A script must read the row's `state`. The exit code is 0 beside a changed file,
 also when another signet's file is at the path. It is 1, with "database holds
-another signet", when no server answers and none recorded the change, or when the
-configured `signet_id` is wrong.
+another signet", when no server answers and none recorded the change in the last 3
+minutes, or when the configured `signet_id` is wrong. An older record's time and
+advice are then in the error.
 
 A kill leaves `live-check.sock` behind, and the next start replaces it. When you
 copy `state_dir`, leave the socket out: some tools skip it, some copy it and some

@@ -308,6 +308,11 @@ Document any required deviation in `docs/development.md`.
   and `locktest` starts one for each copy of a live database. With that sleep off in the
   child (`GORACE=atexit_sleep_ms=0`) the step took 273.4 s, with the same tests. Look for
   such waits before splitting: a CPU profile with far fewer samples than seconds shows one.
+  #508's tests took `cmd/mandalore` to 562.4 s in the shared step, at load averages up to
+  10, with the exit sleep already off in its children: the time is in starting real
+  servers. It has two steps now, `^Test[ST]` (228.5 s) and the rest (248.4 s), at load
+  averages of 3 to 4. In that first run `internal/server`'s slowest steps, `^TestL` and
+  `^Test[M-P]`, took 338.9 s and 337.0 s, with planted breaks running beside them.
   A package leaves the shared step only with steps of its own, a guard test
   calling `racesteps.Check`, and an entry in `internal/racesteps`, whose own
   test checks every split package from the shared step.
