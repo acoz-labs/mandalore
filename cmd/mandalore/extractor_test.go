@@ -45,7 +45,7 @@ func TestServersExtractorReadsText(t *testing.T) {
 	bounty := map[string]any{"kind": "project", "id": "orchard"}
 	r.call("bounty_save", map[string]any{"request_id": "extractor-bounty-0001", "label": map[string]any{
 		"scope": bounty, "name": "Orchard", "description": "Fruit trees.", "reason": "Synthetic test"}})
-	// Not a PDF: PDFium's compile takes minutes in a race-built child.
+	// Not a PDF: a race-built child compiles PDFium for longer than a request may take.
 	const text = "Plant hawthorn whips in March."
 	raw, _ := json.Marshal(r.call("attachment_save", map[string]any{"request_id": "extractor-save-0001", "attachment": map[string]any{
 		"scope": bounty, "name": "hedge.txt", "media_type": "text/plain",

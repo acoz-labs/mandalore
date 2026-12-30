@@ -209,8 +209,8 @@ func (r *running) end(sig syscall.Signal) {
 func killServer(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	var children []int
-	if runtime.GOOS == "darwin" {
-		_ = cmd.Process.Signal(syscall.SIGSTOP)
+	// An ended server's PID may be another process's by now, so no lookup then.
+	if runtime.GOOS == "darwin" && cmd.Process.Signal(syscall.SIGSTOP) == nil {
 		list, err := exec.Command("/bin/ps", "-axo", "pid=,ppid=").Output()
 		if err != nil {
 			t.Errorf("ps: %v", err)
