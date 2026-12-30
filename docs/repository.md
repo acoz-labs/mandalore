@@ -1014,6 +1014,10 @@ Document any required deviation in `docs/development.md`.
   while the listener is still open, as its file number can be reused after (#508).
 - A frozen server still accepts connections, as the kernel queues them. Only a limit on
   the read tells it from a slow one (#508).
+- Any `server status` in a test makes the server's question goroutine run, and the question
+  carries nothing, so the race detector sees no order between what the test set before it
+  and what the goroutine reads. A field a test replaces on a started server, such as
+  `s.clock`, isn't read there (#508: 1 run in 8 of a clock test failed under `-race`).
 - SQLite moves its read marks in the `-shm` (bytes 100 to 119) on any read, so a test that
   compares that file before and after leaves them out (#508).
 - launchd's default exit timeout is 5 s, not 20, and `KeepAlive` restarts a

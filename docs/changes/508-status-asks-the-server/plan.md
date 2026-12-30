@@ -220,6 +220,7 @@ server behind it, so it refuses as a leftover one does. `docs/server.md` will sa
 - `internal/server/admin.go`: the order in section 6.
 - `internal/server/adopt.go` and `internal/server/startup_change_test.go`: the message.
 - Tests in `internal/server` and `cmd/mandalore`.
+- `bin/ci` and `internal/racesteps`: `cmd/mandalore` leaves the shared race step for two of its own, as the new tests took it to 562 s of Go's 600 s limit.
 - `docs/server.md`, `docs/deploy/local.md`, `docs/releases/unreleased.md` (with the `ok` to `warn` change and the exit code note), and `docs/repository.md` for lessons and any new race-step times.
 
 `CheckFiles` in `internal/sqlstore` doesn't change.

@@ -92,7 +92,9 @@ func (s *sharedChecks) ask(check func() (liveAnswer, bool)) (liveAnswer, bool) {
 // panicked: there is no answer then.
 func (s *Server) liveCheckNow(ctx context.Context) (a liveAnswer, ok bool) {
 	dbs := s.liveDBs()
-	a = liveAnswer{Version: liveAnswerVersion, CheckedAt: s.now().UnixNano(), Databases: make([]liveAnsweredDB, len(dbs))}
+	// The wall clock, as status is another process; tests also change the
+	// server's own clock while it runs.
+	a = liveAnswer{Version: liveAnswerVersion, CheckedAt: time.Now().UnixNano(), Databases: make([]liveAnsweredDB, len(dbs))}
 	var panicked atomic.Bool
 	var checks sync.WaitGroup
 	for i, l := range dbs {
