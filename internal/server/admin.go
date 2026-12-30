@@ -44,26 +44,97 @@ type BackupStatus struct {
 // from upkeep.db. It changes nothing and touches no destination; before the
 // server's first start with a backup there is no backup state.
 //
+// The database files row is the running server's check made for this answer
+// (#508). Status asks for one, reads, and asks again: while the two differ
+// it drops what it read and starts over, so what it reports was read from
+// files the server still held afterwards, and an error from reading a file
+// that changed gives way to the change. Without an answer the row says so,
+// and when the files were last checked; it never calls them ok.
+//
 // It checks every database it opens before it reports: if a -wal beside one
 // isn't its own, or one was replaced, it refuses as a whole and names each.
 // w gets a warning for each it can't be sure of.
 //
-// Beside a running server it opens no database the server reported changed
-// files for, and none whose WAL or database file is missing: an open makes
-// a new WAL, which would hide the problem, or fails without saying why
-// (#451). It reports those as failing database files
-// rows instead.
+// It opens no database the server says has changed files, and with no answer
+// none whose WAL or database file is missing beside a server that reported
+// lately: an open makes a new WAL, which would hide the problem, or fails
+// without saying why (#451). It reports those as failing database files rows
+// instead.
 func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	holds, at := statusHolds(c, time.Now())
+	question := liveQuestion{c: c, left: liveAnswerWait}
+	var f filesKnown
+	answer, none := question.ask(ctx)
+	if none == nil {
+		f = filesKnown{record: answer.record(), known: true, fresh: true}
+	} else {
+		f = lastKnown(c, none, time.Now())
+	}
+	for round := 1; ; round++ {
+		var warnings sqlstore.Warnings
+		out, err := readStatus(ctx, c, f, &warnings)
+		if f.none == nil {
+			again, none := question.ask(ctx)
+			if none != nil || !again.agrees(answer) {
+				if none == nil {
+					answer = again
+					if round == liveRounds {
+						none = unsettled
+					}
+				} else if none.late && round > 1 {
+					none = unsettled
+				}
+				// The newest answer still says what is known to have changed.
+				f = filesKnown{record: answer.record(), known: true, fresh: true, none: none}
+				continue
+			}
+		}
+		for _, text := range warnings {
+			w.Say(text)
+		}
+		return out, err
+	}
+}
+
+// liveRounds is how often status reads again while the answers differ.
+const liveRounds = 4
+
+// filesKnown is what status knows of the files the server holds: its answer
+// to this run's question, or, with none set, the last record of a check.
+type filesKnown struct {
+	record liveCheck
+	known  bool // there is a record
+	fresh  bool // of a server that was running moments ago
+	// dropped holds the scopes whose record has a finding status doesn't
+	// show.
+	dropped map[string]bool
+	none    *unanswered
+}
+
+func lastKnown(c Config, none *unanswered, now time.Time) filesKnown {
+	f := filesKnown{none: none}
+	f.record, f.dropped, f.known = loadLiveCheck(c)
+	f.fresh = f.known && f.record.fresh(now)
+	return f
+}
+
+// readStatus reads everything status reports, given what is known of the
+// files.
+func readStatus(ctx context.Context, c Config, f filesKnown, w *sqlstore.Warnings) ([]SignetStatus, error) {
+	now := time.Now()
+	holds := f.holds(c)
 	held := func(scope, role string) bool {
 		h := holds[scope]
 		if h == nil {
 			return false
 		}
-		is := func(f liveFinding) bool { return f.Role == role }
+		// One that only couldn't be armed is read, as nothing is known to
+		// have changed.
+		is := func(f liveFinding) bool {
+			return f.Role == role && slices.ContainsFunc(f.Findings, func(x sqlstore.Finding) bool { return x.Change != sqlstore.ChangeNotChecked })
+		}
 		return slices.ContainsFunc(h.missing, is) || slices.ContainsFunc(h.found, is)
 	}
 	var refused []string
@@ -81,6 +152,7 @@ func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus
 			s.Close()
 		}
 	}()
+	other := "" // the signet whose database holds another one
 	for _, sc := range c.Signets {
 		if held(sc.Slug, roleSignet) {
 			continue
@@ -92,7 +164,8 @@ func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus
 		}
 		stores[sc.Slug] = store
 		w.Add(log)
-		if store.Signet.ID != sc.SignetID {
+		if store.Signet.ID != sc.SignetID && failed == nil {
+			other = sc.Slug
 			fail(nil, "signet "+sc.Slug+": database holds another signet")
 		}
 	}
@@ -110,18 +183,21 @@ func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus
 	} else if !errors.Is(err, os.ErrNotExist) {
 		fail(nil, "backup state unreadable")
 	}
-	if len(refused) > 0 {
-		return nil, errors.New(strings.Join(refused, " "))
-	}
-	if failed != nil {
-		return nil, failed
-	}
 	var health []serverdb.HealthRow
 	if db != nil {
 		var err error
 		if health, err = db.Health(ctx); err != nil {
-			return nil, errors.New("upkeep health unreadable")
+			fail(nil, "upkeep health unreadable")
 		}
+	}
+	if len(refused) > 0 {
+		return nil, errors.New(strings.Join(refused, " "))
+	}
+	if other != "" {
+		return nil, fmt.Errorf("%w%s", failed, f.beside(other, filesRow(health, other)))
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	out := []SignetStatus{}
 	streams := []SignetStatus{}
@@ -142,14 +218,14 @@ func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus
 				return nil, err
 			}
 			for _, h := range health {
-				if h.Scope == st.Slug && !(holds[st.Slug] != nil && h.Check == taskDatabaseFiles) {
+				if h.Scope == st.Slug && h.Check != taskDatabaseFiles {
 					st.Health = append(st.Health, h)
 				}
 			}
 		}
-		if h := holds[st.Slug]; h != nil {
-			st.Health = append(st.Health, h.row(st.Slug, at))
-		}
+		// Among the rows in the order of their names, as they are stored.
+		at, _ := slices.BinarySearchFunc(st.Health, taskDatabaseFiles, func(h serverdb.HealthRow, name string) int { return strings.Compare(h.Check, name) })
+		st.Health = slices.Insert(st.Health, at, f.row(st.Slug, filesRow(health, st.Slug), holds[st.Slug], now))
 		if i < len(c.Signets) && !held(st.Slug, roleSignet) {
 			adopt, err := adoptList(c.Signets[i], stores[st.Slug])
 			if err != nil {
@@ -162,15 +238,14 @@ func Status(ctx context.Context, c Config, w *sqlstore.Warnings) ([]SignetStatus
 	return out, nil
 }
 
-// statusHolds reads the running server's status file, if it is fresh, and
-// returns by scope what status must report and not open: each database the
-// server reported, and each whose WAL or database file is missing. at is when the
-// server wrote the file.
-func statusHolds(c Config, now time.Time) (map[string]*statusHold, time.Time) {
-	lc, running := readLiveCheck(c, now)
-	if !running {
-		return nil, time.Time{}
+// holds returns by scope what status must report and not open: each database
+// with findings and, when the server didn't answer but reported lately, each
+// whose WAL or database file is missing.
+func (f filesKnown) holds(c Config) map[string]*statusHold {
+	if !f.fresh {
+		return nil
 	}
+	lc := f.record
 	out := map[string]*statusHold{}
 	hold := func(scope string) *statusHold {
 		if out[scope] == nil {
@@ -182,6 +257,9 @@ func statusHolds(c Config, now time.Time) (map[string]*statusHold, time.Time) {
 	for _, f := range lc.Findings {
 		hold(f.Scope).found = append(hold(f.Scope).found, f)
 		reported[f.Scope+"\x00"+f.Role] = true
+	}
+	if f.none == nil {
+		return out
 	}
 	held := map[string]bool{}
 	for _, h := range lc.Held {
@@ -207,7 +285,7 @@ func statusHolds(c Config, now time.Time) (map[string]*statusHold, time.Time) {
 	}
 	missing(serverdb.HealthScopeServer, roleServer, c.ServerDB())
 	missing(serverdb.HealthScopeServer, roleUpkeep, c.UpkeepDB())
-	return out, time.Unix(0, lc.WrittenAt)
+	return out
 }
 
 // backupStatus reads one stream's backup state at each destination.

@@ -61,14 +61,14 @@ func signetFor(c Config, slug string) (SignetConfig, error) {
 // adoptOpenError is openError for a command that may run beside the server.
 // When the database's files changed, the running server may hold the only
 // copy of the newest saves, so there is one next step, asking that server,
-// and no claim about saves or advice to move a file (#501). The server's own
-// check runs each minute, hence the wait.
+// and no claim about saves or advice to move a file (#501). Status has the
+// server check its files for the answer (#508).
 func adoptOpenError(slug string, err error) error {
 	cause, _, _ := changeCause("signet "+slug+"'s database", err)
 	if cause == "" {
 		return openError(slug, err)
 	}
-	return errors.New(cause + " while this command was opening it, so it stopped. Don't run it again yet. If the server is running, don't stop it or move any file: wait two minutes, then run mandalore server status and follow its advice. If the server is stopped, don't start it until you have followed docs/server.md.")
+	return errors.New(cause + " while this command was opening it, so it stopped. Don't run it again yet. If the server is running, don't stop it or move any file: run mandalore server status and follow its advice. If the server is stopped, don't start it until you have followed docs/server.md.")
 }
 
 // adoptStore opens a signet for an admin command and its author: the

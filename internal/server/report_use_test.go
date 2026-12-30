@@ -24,7 +24,7 @@ func TestOnlyCommandsOpenAReport(t *testing.T) {
 		"internal/server.(method) openReport",
 		"internal/server.AdoptList", "internal/server.Clients", "internal/server.JobChanges",
 		"internal/server.OpenCLIReport", "internal/server.OpenLiveSignet", "internal/server.Status",
-		"internal/server.reportServerDB", "internal/server.reportService",
+		"internal/server.readStatus", "internal/server.reportServerDB", "internal/server.reportService",
 		"internal/serverdb.OpenReport", "internal/signetdb.OpenReport",
 	}
 	// uses holds, by function, what it calls, as the package's name and the

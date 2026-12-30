@@ -124,12 +124,12 @@ func filesAdvice(found []liveFinding) string {
 }
 
 // changeMissing is server status's own kind for a database file missing
-// from its path beside a running server, which may have been deleted or
-// moved; the server's check says which.
+// from its path beside a server that didn't answer, which may have been
+// deleted or moved; the server's check says which.
 const changeMissing = "missing"
 
 // missingAdvice covers both until the server's check says which.
-const missingAdvice = "Don't stop the server yet, and don't SIGKILL it or reboot the machine. If the file was moved, move it back to its path while the server runs, then stop it cleanly (SIGTERM, allowing 60 seconds). If it was deleted, a clean stop won't keep the saves since: with a backup, wait until server status shows the backup check ok (every destination current), then stop it cleanly and restore the stream with mandalore backup restore. The server's own check says which within a minute."
+const missingAdvice = "Don't stop the server yet, and don't SIGKILL it or reboot the machine. If the file was moved, move it back to its path while the server runs, then stop it cleanly (SIGTERM, allowing 60 seconds). If it was deleted, a clean stop won't keep the saves since: with a backup, wait until server status shows the backup check ok (every destination current), then stop it cleanly and restore the stream with mandalore backup restore. Run server status again: once the server has checked, it says which."
 
 // liveDB is one database the server holds open, with its role and scope.
 type liveDB struct {
@@ -226,12 +226,8 @@ func (s *Server) filesHealth(ctx context.Context, scope string) *upkeep.Result {
 		if l.scope != scope {
 			continue
 		}
-		fs := l.db.CheckFiles(ctx)
-		if len(fs) > 0 {
-			found = append(found, liveFinding{scope, l.role, fs, !l.db.Armed()})
-			if s.files.first(l.scope + "\x00" + l.role) {
-				s.log.Printf("%s: %s", scope, subject(l.role, fs))
-			}
+		if f := s.checkFiles(ctx, l); len(f.Findings) > 0 {
+			found = append(found, f)
 		}
 	}
 	if err := s.writeLiveCheck(); err != nil {
@@ -240,7 +236,22 @@ func (s *Server) filesHealth(ctx context.Context, scope string) *upkeep.Result {
 	if len(found) > 0 {
 		return &upkeep.Result{State: serverdb.HealthFail, Message: filesMessage(found)}
 	}
-	return &upkeep.Result{State: serverdb.HealthOK, Message: "every database's files are the ones the server holds open"}
+	return &upkeep.Result{State: serverdb.HealthOK, Message: filesOK}
+}
+
+const filesOK = "every database's files are the ones the server holds open"
+
+// checkFiles checks one database, for the task and for server status, and
+// logs the first finding.
+func (s *Server) checkFiles(ctx context.Context, l liveDB) liveFinding {
+	f := liveFinding{Scope: l.scope, Role: l.role, Findings: l.db.CheckFiles(ctx)}
+	if len(f.Findings) > 0 {
+		f.Unarmed = !l.db.Armed()
+		if s.files.first(l.scope + "\x00" + l.role) {
+			s.log.Printf("%s: %s", l.scope, subject(l.role, f.Findings))
+		}
+	}
+	return f
 }
 
 // backupStopped reports whether a backed-up stream's shipper refuses its
@@ -303,7 +314,8 @@ func (l *liveFiles) first(key string) bool {
 }
 
 // liveCheckFile is where the server tells other processes (server status)
-// what its check found: upkeep.db can't, when its own WAL is the one
+// what its check found each minute, for when they get no answer from it
+// (livecheck_socket.go): upkeep.db can't, when its own WAL is the one
 // deleted. It holds a time and fixed words, never a path.
 func (c Config) liveCheckFile() string { return filepath.Join(c.StateDir, "live-check.json") }
 
@@ -363,43 +375,47 @@ func (s *Server) removeStaleLiveCheck() {
 	}
 }
 
-// readLiveCheck reads a running server's status file: ok is false when
-// there is none, or it is unreadable or stale, meaning no server is
-// running as far as status can tell.
-func readLiveCheck(c Config, now time.Time) (lc liveCheck, ok bool) {
+// fresh reports a record of a server that was running moments ago, as far as
+// status can tell.
+func (lc liveCheck) fresh(now time.Time) bool {
+	return now.Sub(time.Unix(0, lc.WrittenAt)).Abs() <= liveCheckFresh
+}
+
+// loadLiveCheck reads the status file whatever its age. Only entries of the
+// fixed shapes, for a configured scope, are shown; dropped holds the scopes
+// that had a finding of another, "couldn't be checked" among them, which the
+// health row words.
+func loadLiveCheck(c Config) (lc liveCheck, dropped map[string]bool, ok bool) {
 	f, err := os.Open(c.liveCheckFile())
 	if err != nil {
-		return liveCheck{}, false
+		return liveCheck{}, nil, false
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, liveCheckMax+1))
 	if err != nil || len(raw) > liveCheckMax || json.Unmarshal(raw, &lc) != nil {
-		return liveCheck{}, false
+		return liveCheck{}, nil, false
 	}
-	written := time.Unix(0, lc.WrittenAt)
-	if now.Sub(written) > liveCheckFresh || written.Sub(now) > liveCheckFresh {
-		return liveCheck{}, false
-	}
-	// Only entries of the fixed shapes, for a configured scope, are shown.
 	scopes := map[string]bool{serverdb.HealthScopeServer: true}
 	for _, sc := range c.Signets {
 		scopes[sc.Slug] = true
 	}
-	shape := func(f liveFinding) bool {
-		return scopes[f.Scope] && (f.Role == roleSignet) == (f.Scope != serverdb.HealthScopeServer) && slices.Contains([]string{roleSignet, roleServer, roleUpkeep}, f.Role)
-	}
+	shape := func(f liveFinding) bool { return scopes[f.Scope] && knownDatabase(f) }
 	lc.Held = slices.DeleteFunc(lc.Held, func(f liveFinding) bool { return !shape(f) || len(f.Findings) != 0 })
+	dropped = map[string]bool{}
 	lc.Findings = slices.DeleteFunc(lc.Findings, func(f liveFinding) bool {
-		return !shape(f) || len(f.Findings) == 0 || slices.ContainsFunc(f.Findings, func(x sqlstore.Finding) bool {
-			return !slices.Contains([]string{sqlstore.FileDatabase, sqlstore.FileWAL, sqlstore.FileSHM}, x.File) ||
-				!slices.Contains([]string{sqlstore.ChangeDeleted, sqlstore.ChangeReplaced, sqlstore.ChangeMoved, sqlstore.ChangeUnchecked}, x.Change)
+		drop := !shape(f) || len(f.Findings) == 0 || slices.ContainsFunc(f.Findings, func(x sqlstore.Finding) bool {
+			return !knownFinding(x) || x.Change == sqlstore.ChangeNotChecked
 		})
+		if drop {
+			dropped[f.Scope] = true
+		}
+		return drop
 	})
-	return lc, true
+	return lc, dropped, true
 }
 
 // statusHold is what server status says, and doesn't open, for one
-// database while a server runs: its findings, or that its WAL or database
+// scope while a server runs: its findings, or that its WAL or database
 // file is missing, as findings of their own (a WAL or database deleted).
 type statusHold struct {
 	found   []liveFinding
@@ -430,4 +446,126 @@ func (h statusHold) row(scope string, at time.Time) serverdb.HealthRow {
 		msg += "Recent saves to " + db + " are at risk: at " + when + ", when the server last reported, it was running, and " + what + ". "
 	}
 	return serverdb.HealthRow{Scope: scope, Check: taskDatabaseFiles, State: serverdb.HealthFail, Since: at.UnixNano(), Message: msg + filesAdvice(append(slices.Clone(h.found), h.missing...))}
+}
+
+// filesRow is the minute's database files row for a scope, nil for none.
+func filesRow(rows []serverdb.HealthRow, scope string) *serverdb.HealthRow {
+	for i, h := range rows {
+		if h.Scope == scope && h.Check == taskDatabaseFiles {
+			return &rows[i]
+		}
+	}
+	return nil
+}
+
+// row is the database files row for a scope. last is the minute's, and hold
+// what is known to be wrong there now.
+func (f filesKnown) row(scope string, last *serverdb.HealthRow, hold *statusHold, now time.Time) serverdb.HealthRow {
+	checked := f.record.WrittenAt
+	row := serverdb.HealthRow{Scope: scope, Check: taskDatabaseFiles}
+	if last != nil {
+		row.LastOK = last.LastOK
+	}
+	since := func(state string, at int64) {
+		row.State, row.Since = state, at
+		if last != nil && last.State == state {
+			row.Since = last.Since
+		}
+	}
+	if f.none == nil {
+		if hold != nil {
+			since(serverdb.HealthFail, checked)
+			row.Message = filesMessage(hold.found)
+			return row
+		}
+		since(serverdb.HealthOK, checked)
+		row.LastOK, row.Message = &checked, filesOK
+		return row
+	}
+	message := "Not checked for this answer: " + f.none.reason + ". "
+	if hold != nil {
+		out := hold.row(scope, time.Unix(0, checked))
+		out.LastOK, out.Message = row.LastOK, message+out.Message
+		return out
+	}
+	if problem := f.problem(scope, last); problem != "" {
+		since(serverdb.HealthFail, checked)
+		row.Message = message + problem
+	} else {
+		since(serverdb.HealthWarn, now.UnixNano())
+		row.Message = message + f.lastCheck(scope, last) + " " + f.none.next()
+	}
+	return row
+}
+
+// problem is what the last check of a scope found wrong, with its advice, or
+// "" when it found nothing. last is the scope's row in upkeep.db, which also
+// holds what status itself has no words for.
+func (f filesKnown) problem(scope string, last *serverdb.HealthRow) string {
+	var found []liveFinding
+	for _, x := range f.record.Findings {
+		if x.Scope == scope {
+			found = append(found, x)
+		}
+	}
+	at, advice := "at a time that isn't known", ""
+	if len(found) > 0 || f.dropped[scope] {
+		at = "at " + utcTime(f.record.WrittenAt)
+	}
+	switch {
+	case len(found) > 0:
+		advice = filesMessage(found)
+	case last != nil && last.State == serverdb.HealthFail:
+		advice = last.Message
+	default:
+		return ""
+	}
+	return "The last check recorded, " + at + ", found a problem, and its advice is for a server that is still running: " + advice
+}
+
+func utcTime(at int64) string { return time.Unix(0, at).UTC().Format(time.RFC3339) }
+
+// covers reports a record that is about all of a scope's databases.
+func (f filesKnown) covers(scope string) bool {
+	roles := []string{roleSignet}
+	if scope == serverdb.HealthScopeServer {
+		roles = []string{roleServer, roleUpkeep}
+	}
+	return f.known && !slices.ContainsFunc(roles, func(role string) bool {
+		return !slices.ContainsFunc(f.record.Held, func(h liveFinding) bool { return h.Scope == scope && h.Role == role })
+	})
+}
+
+// lastCheck says when a scope without a problem was last checked, and that
+// nothing was found, or that no check is known.
+func (f filesKnown) lastCheck(scope string, last *serverdb.HealthRow) string {
+	at := int64(0)
+	switch {
+	case f.dropped[scope]:
+		return "The last check, at " + utcTime(f.record.WrittenAt) + ", recorded something this command can't show."
+	case f.covers(scope):
+		at = f.record.WrittenAt
+	case last != nil && last.LastOK != nil:
+		at = *last.LastOK
+	default:
+		return "No earlier check is known."
+	}
+	return "The last check, at " + utcTime(at) + ", found no change; a later change wouldn't show here."
+}
+
+// beside is what to add to "database holds another signet" without an
+// answer: what the last check found wrong, or, when a server is there or was
+// moments ago, that it may hold the file that was there before.
+func (f filesKnown) beside(scope string, last *serverdb.HealthRow) string {
+	if f.none == nil {
+		return ""
+	}
+	message := ". Not checked for this answer: " + f.none.reason + ". "
+	if problem := f.problem(scope, last); problem != "" {
+		return message + problem
+	}
+	if f.none.running || f.fresh && f.covers(scope) {
+		return message + f.lastCheck(scope, last) + " Don't stop the server or move any file, and run this again."
+	}
+	return ""
 }

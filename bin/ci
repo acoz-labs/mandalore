@@ -82,12 +82,15 @@ git --version
 # theirs, which together run each test once. A loaded machine can run a step
 # about 1.8 times slower, so leave each that much room. internal/server has
 # eight (#407, #451, #483, #511, #506), internal/memory three (#433, #483), and
-# internal/droid and internal/backup two each, after they took 530 s and
-# 492 s in the shared step (#492). Every other package runs under -race in
-# one shared step. internal/racesteps fails if a package's steps stop
-# covering every test once or another package leaves the shared step.
-packages=$(go list ./... | grep -vx -e 'github.com/acoz-labs/mandalore/internal/server' -e 'github.com/acoz-labs/mandalore/internal/memory' -e 'github.com/acoz-labs/mandalore/internal/droid' -e 'github.com/acoz-labs/mandalore/internal/backup')
+# internal/droid, internal/backup and cmd/mandalore two each, after they took
+# 530 s, 492 s and 562 s in the shared step (#492, #508). Every other package
+# runs under -race in one shared step. internal/racesteps fails if a package's
+# steps stop covering every test once or another package leaves the shared
+# step.
+packages=$(go list ./... | grep -vx -e 'github.com/acoz-labs/mandalore/internal/server' -e 'github.com/acoz-labs/mandalore/internal/memory' -e 'github.com/acoz-labs/mandalore/internal/droid' -e 'github.com/acoz-labs/mandalore/internal/backup' -e 'github.com/acoz-labs/mandalore/cmd/mandalore')
 go test -race $packages
+go test -race -run '^Test[ST]' ./cmd/mandalore/
+go test -race -skip '^Test[ST]' ./cmd/mandalore/
 go test -race -run '^Test[A-K]' ./internal/droid/
 go test -race -skip '^Test[A-K]' ./internal/droid/
 go test -race -run '^Test[A-CR]' ./internal/backup/

@@ -1505,11 +1505,12 @@ When the check finds such a change it confirms it a second later, then:
   database file deleted or moved doesn't stop the backup, and a replaced one
   does; see [A deleted, replaced or moved database
   file](#a-deleted-replaced-or-moved-database-file).
-- **`server status` doesn't open that database**, nor one whose `-wal` is
-  missing while the server runs, since an open makes a new WAL and hides the
-  problem. It reads the server's report from `state_dir/live-check.json`,
-  which the server writes each minute and removes when it stops; it ignores a
-  report older than 3 minutes.
+- **`server status` doesn't open that database**, since an open makes a new
+  WAL and hides the problem.
+
+`server status` doesn't wait for the minute's check: [it asks the
+server](#how-server-status-checks-the-files). `signet_status`, `/healthz` and a
+session start show the minute's check, so they can be up to a minute old.
 
 What to do for the WAL or shared-memory file, in this order (for the
 database file, see the next section):
@@ -1560,6 +1561,53 @@ only while the lookup fails. A change in place (a WAL
 truncated, or another file's bytes copied over one of the files) keeps the
 file and isn't seen. On macOS and Linux only.
 
+### How `server status` checks the files
+
+`mandalore server status` has the running server check its files there and
+then, so its `database files` rows say `ok` only when the files were checked
+for that answer. It asks before it opens a database and again after, and
+starts over if the two answers differ. A check takes a few milliseconds, or a
+second when something changed, and takes no lock that a save needs.
+
+It asks over a Unix socket, `state_dir/live-check.sock`, which the server makes
+at start and removes at a clean stop. Only the server's own user and root get an
+answer. Nothing listens on the network for it.
+
+**With no answer within 10 seconds** the row is `warn`: "Not checked for this
+answer", with the reason and the time of the last check, if one is known. The
+exit code stays 0. This is expected for a server that is stopped or was never
+started. If the server may be running, don't stop it or move any file, and ask
+again. A problem already recorded stays `fail`, with its advice.
+
+- **The time of the last check** comes from `state_dir/live-check.json`, which the
+  server writes each minute and removes at a clean stop, or else from
+  `upkeep.db`. While that file is under 3 minutes old, status also reports a
+  database file or `-wal` missing from its path.
+- **A server without a socket** never answers: one older than this feature, one
+  whose `state_dir` path is too long for a socket (over 103 bytes with the
+  name), or one on a filesystem that has none. The last two say so in their log at
+  start.
+- **Only the `database files` row is checked for the answer.** The `backup` row
+  beside it can be a minute old, and can still say `ok` just after a change that
+  stopped the backup.
+- **With two servers on one `state_dir`,** the one started last answers, and
+  status says nothing about the files the other holds. Once that one stops, nothing
+  answers until the other restarts.
+- **A file replaced while the server was stopped** isn't what this row shows. The
+  start's own checks look for that: see [A database replaced beside its old
+  write-ahead log](#a-database-replaced-beside-its-old-write-ahead-log).
+
+A script must read the row's `state`. The exit code is 0 beside a changed file,
+also when another signet's file is at the path. It is 1, with "database holds
+another signet", when no server answers and none recorded the change in the last 3
+minutes, or when the configured `signet_id` is wrong. An older record's time and
+advice are then in the error.
+
+A kill leaves `live-check.sock` behind, and the next start replaces it. When you
+copy `state_dir`, leave the socket out: some tools skip it, some copy it and some
+stop at it. A copied one does nothing. It can be deleted while the server is
+stopped.
+
 ### When the server can't check its files
 
 At start the server arms the check for each database: it opens the
@@ -1593,10 +1641,9 @@ other programs away from the database's files.
 
 The same check finds the database file itself (`signet.db`, `server.db` or
 `upkeep.db`) deleted, replaced by another file, or moved away, and fails the
-same way. `server status` beside a running server also reports a database
-file the server holds missing from its path, as it does a missing `-wal`,
-without opening it; until the server's own check runs it can't tell a
-deletion from a move, and its advice covers both.
+same way. When the server doesn't answer `server status`, status still reports a
+database file or `-wal` missing from its path; it can't tell a deletion from a
+move then, and its advice covers both.
 While a database's files have changed, the `database check` and `restore
 drill` tasks skip it (`warn`, "skipped"), as they open it by path. What keeps
 the saves differs:
@@ -1611,7 +1658,9 @@ the saves differs:
   the backup both fail from then on, and the `backup` check shows it.
   1. Don't stop the server yet, and don't SIGKILL it or reboot the machine.
   2. With a backup, wait until `mandalore server status` shows the stream's
-     `backup` check `ok` ("every destination is current"). Saves made after
+     `backup` check `ok` ("every destination is current") with a `last_ok_at`
+     later than the change. [Step 1 here](#a-damaged-device-record) converts that
+     time; `since` doesn't move while the check stays `ok`. Saves made after
      that are lost at the stop, so pause the agents that save meanwhile.
   3. Stop the server cleanly (SIGTERM, allowing 60 seconds), then restore the
      stream to a new place with `mandalore backup restore` ([Backup](#backup)),
@@ -1673,7 +1722,7 @@ start, and the error names the database and every change. What it means:
 
 **These steps are for a refused start.** If the server was already running when the
 files changed, don't stop it or move any file: `mandalore server status` gives the
-advice, within two minutes of the change. A server that a service manager started
+advice. A server that a service manager started
 *after* a refusal is different: stop it (step 1). It opened the files as they were
 by then, so its status can say `ok` while it saves to the wrong file.
 
@@ -2611,8 +2660,8 @@ keeps a copy first.
 
 What these checks don't see:
 
-- `server status` never opens `server.db`, so a clean status says nothing about that
-  file's log. `server clients list` checks it.
+- `server status` never opens `server.db`. A running server checks that file for it, but
+  with no server running a clean status says nothing about the file's log. `server clients list` checks it.
 - A copy put back with `cp` onto the old file keeps its file number. For `server.db` and
   `upkeep.db` it always passes as the old file. For `signet.db` it is refused when it
   lacks a save, but passes when it lacks only adopted items, the server's own upkeep, or
@@ -2637,8 +2686,10 @@ report](#commands-that-only-report).
   `last_snapshot` and `last_drill`. Each signet also lists its adoption
   sources with their item counts and latest runs. Each entry's
   `health` lists its [upkeep checks](#upkeep-and-health). It reads
-  `upkeep.db` and touches no destination; before the first start the streams
-  and checks are empty.
+  `upkeep.db`, [asks the running server to check its
+  files](#how-server-status-checks-the-files), and touches no destination. Before
+  the first start the streams are empty, and the only check is a `database files`
+  row that says the files weren't checked.
 - `mandalore server canon refresh` is retired: it answers `input.invalid`
   ([Foundlings](#foundlings)); a canon adoption source is pulled every
   `canon_refresh_minutes`.

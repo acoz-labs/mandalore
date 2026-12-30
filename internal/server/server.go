@@ -69,6 +69,8 @@ type Server struct {
 	// life is Start's context: work that must outlive a request (a push's
 	// commit) stops with the server, not with its client.
 	life context.Context
+	// asked shares the checks server status asks for (#508).
+	asked sharedChecks
 	// files is the database files check's bookkeeping (#451).
 	files liveFiles
 	// recording is set once Start has begun recording each signet's last
@@ -462,6 +464,7 @@ func (s *Server) Start(ctx context.Context) {
 	// Before anything else: every open is done, and from here SQLite never
 	// deletes a WAL until the stop (#451).
 	s.armFiles(ctx)
+	s.answerStatus(ctx)
 	// Before any loop or request can write: whether each signet still holds
 	// the last write recorded for it (#502).
 	s.recordWrites(ctx)

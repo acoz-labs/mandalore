@@ -135,7 +135,7 @@ func TestDatabaseFilesAlarm(t *testing.T) {
 			}
 			// server status beside the server: the row, and no new WAL.
 			row, ok := statusRow(t, c, scope)
-			if !ok || row.State != serverdb.HealthFail || !strings.Contains(row.Message, "The server reported at") {
+			if !ok || row.State != serverdb.HealthFail || row.Message != r.Message {
 				t.Fatalf("server status: %+v %v", row, ok)
 			}
 			checkAdvice(t, row.Message)
@@ -183,7 +183,10 @@ func TestStatusSeesAMissingWALBeforeTheServer(t *testing.T) {
 	for _, missing := range []string{"-wal", ""} {
 		t.Run("missing="+sqlstoreFile(missing), func(t *testing.T) {
 			c, s, _, _ := backedUp(t)
-			runFiles(t, s, "a") // the status file, as each run writes it
+			runFiles(t, s, "a")                               // the status file, as each run writes it
+			if err := os.Remove(c.liveSocket()); err != nil { // a server that can't be asked
+				t.Fatal(err)
+			}
 			db := c.Signets[0].Database
 			if err := os.Remove(db + missing); err != nil {
 				t.Fatal(err)
@@ -206,7 +209,7 @@ func TestStatusSeesAMissingWALBeforeTheServer(t *testing.T) {
 			// Only a database the running server holds is reported missing:
 			// a signet it doesn't hold (added to the configuration since it
 			// started, say) isn't.
-			lc, ok := readLiveCheck(c, time.Now())
+			lc, ok := freshRecord(c)
 			if !ok {
 				t.Fatal("no status file")
 			}
@@ -228,8 +231,13 @@ func sqlstoreFile(suffix string) string {
 	return "wal"
 }
 
+func freshRecord(c Config) (liveCheck, bool) {
+	lc, _, ok := loadLiveCheck(c)
+	return lc, ok && lc.fresh(time.Now())
+}
+
 // A status file left by a server that has since stopped is read as the
-// server's report at its time, and a stale one is ignored.
+// server's report at its time, and a stale one is only the last check.
 func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
 	at := time.Now().Add(-time.Minute)
@@ -241,12 +249,22 @@ func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	if !ok || !strings.Contains(row.Message, "The server reported at "+at.UTC().Format(time.RFC3339)) {
 		t.Fatalf("server status: %+v %v", row, ok)
 	}
+	// A check that couldn't run found nothing, but status doesn't say so.
+	unchecked := liveCheck{WrittenAt: at.Add(-liveCheckFresh).UnixNano(), Held: []liveFinding{{Scope: "a", Role: roleSignet}}, Findings: []liveFinding{{Scope: "a", Role: roleSignet, Findings: []sqlstore.Finding{{File: sqlstore.FileDatabase, Change: sqlstore.ChangeNotChecked}}}}}
+	if err := writeState(c.liveCheckFile(), unchecked); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := statusRow(t, c, "a"); row.State != serverdb.HealthWarn || !strings.Contains(row.Message, "recorded something this command can't show") {
+		t.Fatalf("a check that couldn't run: %+v", row)
+	}
 	lc.WrittenAt = time.Now().Add(-liveCheckFresh - time.Minute).UnixNano()
 	if err := writeState(c.liveCheckFile(), lc); err != nil {
 		t.Fatal(err)
 	}
-	if row, ok := statusRow(t, c, "a"); ok {
-		t.Fatalf("a stale status file was read: %+v", row)
+	// A stale one is only the last check, which status names (#508).
+	if row, ok := statusRow(t, c, "a"); !ok || strings.Contains(row.Message, "The server reported at") || !strings.HasPrefix(row.Message, "Not checked for this answer: ") ||
+		!strings.Contains(row.Message, "The last check recorded, at "+time.Unix(0, lc.WrittenAt).UTC().Format(time.RFC3339)+", found a problem") {
+		t.Fatalf("a stale status file: %+v %v", row, ok)
 	}
 	// Entries of another shape, or for a scope not configured, are dropped.
 	lc.WrittenAt = time.Now().UnixNano()
@@ -261,7 +279,7 @@ func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	if err := writeState(c.liveCheckFile(), lc); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := readLiveCheck(c, time.Now()); !ok || len(got.Findings) != 0 {
+	if got, ok := freshRecord(c); !ok || len(got.Findings) != 0 {
 		t.Fatalf("entries of another shape were kept: %+v %v", got.Findings, ok)
 	}
 	// A server that is made but never started (a second serve, failing
@@ -278,7 +296,7 @@ func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := readLiveCheck(c, time.Now()); !ok || got.WrittenAt != lc.WrittenAt || len(got.Findings) != 1 {
+	if got, ok := freshRecord(c); !ok || got.WrittenAt != lc.WrittenAt || len(got.Findings) != 1 {
 		t.Fatalf("a server that never started removed the running one's report: %+v %v", got, ok)
 	}
 	s, err = newServer(c, &syncBuffer{}, fastTiming)
@@ -286,7 +304,7 @@ func TestStatusReadsTheReportAsOfItsTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	startUntilCleanup(t, context.Background(), s)
-	if got, ok := readLiveCheck(c, time.Now()); ok && (got.WrittenAt == lc.WrittenAt || len(got.Findings) != 0) {
+	if got, ok := freshRecord(c); ok && (got.WrittenAt == lc.WrittenAt || len(got.Findings) != 0) {
 		t.Fatalf("a started server kept the previous server's report: %+v", got)
 	}
 }
