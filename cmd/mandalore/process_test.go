@@ -185,7 +185,7 @@ func serveCompiled(ctx context.Context, t *testing.T, binary, base string) {
 		if err := serve.Start(); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = serve.Process.Kill() })
+		t.Cleanup(func() { killServer(t, serve) })
 		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 			if r, err := http.Get("http://" + address + "/healthz"); err == nil {
 				r.Body.Close()
