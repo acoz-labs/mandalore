@@ -1886,7 +1886,7 @@ The copies are beside the database, readable only by the server's account:
 
 | Name | What it is | Kept |
 | --- | --- | --- |
-| `signet.db.crash-wal.*` | The log after an ordinary crash. Nothing to do | The newest 3, up to 7 days |
+| `signet.db.crash-wal.*` | The log after an ordinary crash. Nothing to do, unless [the log was damaged](#a-damaged-log-after-a-crash) | The newest 3, up to 7 days |
 | `signet.db.unsure-wal.*` | The log where the server can't tell: no record yet, a copied folder, or a filesystem with no birth times | The first for each of 5 database files and the newest 3, up to 30 days |
 | `signet.db.replaced-wal.*` | The replaced file's log | The first 5, up to 30 days |
 | `signet.db.new-file.*` | The file that replaced it, as it was before the start | The first 5, up to 30 days |
@@ -1942,6 +1942,48 @@ second server gives up, which takes over 10 GB on a fast disk, or about 300 MB a
 100 MB/s. The worst case for each database is 16 `-wal` copies, about 130 MB at the
 usual size, and 5 copies of a database file.
 
+#### A damaged log after a crash
+
+**A `crash-wal` copy can hold saves that the database lacks** if the log was damaged,
+even by one byte. SQLite uses a log only up to the damage, without an error. Damage in
+the header can lose every save that only the log held; damage further on can lose that
+save and all later ones. The server's log says the same about the copy as after any
+crash. Where the server couldn't tell whose log it was, the copy is an `unsure-wal`, and
+the same goes for it.
+
+**The start can also leave `signet.db` with fewer saves than it held before,** because
+SQLite can write older pages from a damaged log over newer ones. The integrity check
+can fail, or the server may not start ("cannot open its database for serving"). The copy
+is only the log, not the database as it was. If either happens, stop the service, as a
+service manager would keep trying to start it, and keep every file. Then use a
+[backup](#backup) or ask for help as below. This was seen on macOS with no backup
+configured; nothing else was tried.
+
+For a `signet.db` the [`last write`
+check](#a-signetdb-older-than-the-last-write-served) usually warns of the missing saves,
+but it doesn't mention the copy. It stays silent when:
+
+- every lost save was made in about the last second before the crash; or
+- the log of `upkeep.db`, where the server records the last write, was damaged too.
+
+If it warns and nobody restored an older copy, or saves from just before a crash are
+missing:
+
+1. **Copy the `crash-wal` file somewhere else at once.** Take the one from the first
+   start after that crash whose name starts with the signet database's own file name, as
+   other databases can have a copy with the same time. The server deletes a `crash-wal`
+   after at most 7 days, or sooner once there are 3 newer ones. Don't judge it by
+   counting its saves: a damaged copy shows no more than the server serves.
+2. **Stop the server and copy the database too**, with its `-wal` and `-shm` if they are
+   there. Once everything is copied, you can start the server again while you wait for
+   help, unless the integrity check failed or it didn't start.
+3. **Ask for help** in an [issue](https://github.com/acoz-labs/mandalore/issues). Issues
+   are public: leave out signet names, paths and hostnames, and never post any of these
+   files.
+
+Never put the copy back beside the database: it can hide later saves, and the integrity
+check still says ok.
+
 ### A signet.db older than the last write served
 
 About every second, the server records each signet's last write in `upkeep.db`.
@@ -1954,7 +1996,12 @@ and of the newest save the file held then.
 - **You restored an older copy on purpose:** there is nothing to do. The warning
   ends by itself after 7 days, and its text says when.
 - **Nobody did:** writes were lost, for example with a `-wal` file deleted while
-  the server was stopped. Look for a newer copy: a backup, or a file moved aside.
+  the server was stopped, or a log damaged in a crash. If there is a `crash-wal` file
+  beside the database from the first start after that crash, [copy it somewhere else
+  first](#a-damaged-log-after-a-crash): it may hold the missing writes, and the server
+  deletes it after at most 7 days, or sooner once there are 3 newer ones. Never use it
+  in the steps below: it can hide later saves. Then look for a newer copy: a backup, or
+  a file moved aside.
   - **A backup:** the newest one is already of the older copy, as each start backs
     up the file it serves. Restore into a new folder with `mandalore backup restore`
     and add `--at` with a time just before the start that first logged this warning,
@@ -1982,9 +2029,11 @@ still save: its next save [adds its device again](#who-wrote-it).
 
 No warning doesn't prove that nothing was lost. The server can't tell when:
 
-- the only writes lost were made in about the last second before it was killed;
+- the only writes lost were made in about the last second before it was killed, also
+  when [the log was damaged](#a-damaged-log-after-a-crash);
 - the record is gone too: `upkeep.db` was deleted or moved aside, all of
-  `state_dir` was restored, or the `-wal` files in it were deleted after a kill;
+  `state_dir` was restored, or the `-wal` files in it were deleted or damaged after a
+  kill;
 - an old `-wal` was left beside the older copy. SQLite applies it to that file,
   which can bring the writes back, damage the file or stop the server from
   starting. The server [keeps a copy of

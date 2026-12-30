@@ -95,7 +95,10 @@ service manager could do that within seconds. Now each start first copies a left
 ([#506](https://github.com/acoz-labs/mandalore/issues/506)).
 
 - **After an ordinary crash** there is nothing to do. The log has one line, and the
-  copy goes within 7 days.
+  copy goes within 7 days. If the `-wal` was damaged, that copy can hold saves the
+  database lacks: [copy it somewhere else and ask for
+  help](../server.md#a-damaged-log-after-a-crash)
+  ([#518](https://github.com/acoz-labs/mandalore/issues/518)).
 - **When the file was replaced**, the server also copies the new file, and warns in
   its log, in `signet_status` (the new `leftover log` check) and at session start.
   [The steps](../server.md#a-database-replaced-beside-its-old-write-ahead-log) get

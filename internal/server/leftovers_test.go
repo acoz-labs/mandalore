@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -267,6 +268,57 @@ func TestWALLeftByACrashIsQuiet(t *testing.T) {
 			t.Errorf("a start after a clean stop made a copy: %d", n)
 		}
 	})
+}
+
+// A crash's log with one damaged byte: SQLite skips it from there on without
+// an error, so the start serves fewer saves, and only the kept copy still
+// holds the rest (#518). docs/server.md says so beside crash-wal.
+func TestWALDamagedAfterACrashIsKept(t *testing.T) {
+	for name, at := range map[string]func(wal []byte) int{
+		"header": func([]byte) int { return 17 }, // in its salt
+		"a frame in the middle": func(wal []byte) int {
+			frame := 24 + int(binary.BigEndian.Uint32(wal[8:]))
+			return 32 + (len(wal)-32)/frame/2*frame + 24 // its page's first byte
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWALRig(t, roleSignet)
+			s, stop := r.start()
+			r.save(s, 2)
+			stop()
+			r.run(3)
+			if alone, both := r.holds(r.db, ""), r.holds(r.db, r.db+"-wal"); alone != 2 || both != 5 {
+				t.Fatalf("before: %d saves in the file alone, %d with its -wal, want 2 and 5", alone, both)
+			}
+			before := copied(t, r.db, "")
+			wal, err := os.ReadFile(r.db + "-wal")
+			must(t, err)
+			flip := func(path string) {
+				raw, err := os.ReadFile(path)
+				must(t, err)
+				raw[at(wal)] ^= 0x10
+				must(t, os.WriteFile(path, raw, 0600))
+			}
+			flip(r.db + "-wal")
+			_, stop = r.start()
+			stop()
+			served := r.holds(r.db, "")
+			if served < 2 || served >= 5 {
+				t.Errorf("the start served %d saves, want the file's 2 and not all 5", served)
+			}
+			kept := r.copiesOf("*")
+			if len(kept) != 1 || len(r.copiesOf("crash-wal")) != 1 {
+				t.Fatalf("kept %v, want one crash copy", kept)
+			}
+			if n := r.holds(before, kept[0]); n != served {
+				t.Errorf("the copy as it is shows %d saves, the start served %d", n, served)
+			}
+			flip(kept[0])
+			if n := r.holds(before, kept[0]); n != 5 {
+				t.Errorf("the copy holds %d of 5 saves", n)
+			}
+		})
+	}
 }
 
 // The database deleted or moved while the server was down, and its only
