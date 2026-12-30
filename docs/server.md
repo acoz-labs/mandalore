@@ -1946,21 +1946,35 @@ usual size, and 5 copies of a database file.
 
 **A `crash-wal` copy can hold saves that the database lacks** if the log was damaged,
 even by one byte. SQLite uses a log only up to the damage, without an error. Damage in
-the header loses every save in the log; damage further on loses that save and all later
-ones. The start serves the rest, the integrity check says ok, and the server's log says
-the same about the copy as after any crash.
+the header can lose every save that only the log held; damage further on can lose that
+save and all later ones. The server's log says the same about the copy as after any
+crash. Where the server couldn't tell whose log it was, the copy is an `unsure-wal`, and
+the same goes for it.
+
+**The start can also leave `signet.db` with fewer saves than it held before,** because
+SQLite can write older pages from a damaged log over newer ones. The integrity check
+usually still says ok, but it can fail then. The copy is only the log, not the database
+as it was. If the check fails, stop the service and keep every file, then use a
+[backup](#backup) or ask for help as below. This was seen on macOS with no backup
+configured; nothing else was tried.
 
 For a `signet.db` the [`last write`
 check](#a-signetdb-older-than-the-last-write-served) usually warns of the missing saves,
-but not always, and it doesn't name the copy. If it warns and nobody restored an older
-copy, or saves from just before a crash are missing:
+but it doesn't name the copy. It stays silent when:
+
+- every lost save was made in about the last second before the crash; or
+- the log of `upkeep.db`, where the server records the last write, was damaged too.
+
+If it warns and nobody restored an older copy, or saves from just before a crash are
+missing:
 
 1. **Copy the `crash-wal` file somewhere else at once.** Take the one from the first
-   start after that crash. The server deletes it after at most 7 days, or sooner once
-   there are 3 newer ones. Don't judge it by counting its saves: a damaged copy shows no
-   more than the server serves.
+   start after that crash. The server deletes a `crash-wal` after at most 7 days, or
+   sooner once there are 3 newer ones. Don't judge it by counting its saves: a damaged
+   copy shows no more than the server serves.
 2. **Stop the server and copy the database too**, with its `-wal` and `-shm` if they are
-   there. The server keeps no copy of the file as it was before that start.
+   there. Once everything is copied, you can start the server again while you wait for
+   help, unless the integrity check failed.
 3. **Ask for help** in an [issue](https://github.com/acoz-labs/mandalore/issues). Issues
    are public: leave out signet names, paths and hostnames, and never post any of these
    files.
@@ -1980,12 +1994,12 @@ and of the newest save the file held then.
 - **You restored an older copy on purpose:** there is nothing to do. The warning
   ends by itself after 7 days, and its text says when.
 - **Nobody did:** writes were lost, for example with a `-wal` file deleted while
-  the server was stopped, or a log damaged in a crash. If the start that first logged
-  this warning left a `crash-wal` file beside the database, [copy it somewhere else
+  the server was stopped, or a log damaged in a crash. If there is a `crash-wal` file
+  beside the database from the first start after that crash, [copy it somewhere else
   first](#a-damaged-log-after-a-crash): it may hold the missing writes, and the server
-  deletes it within 7 days. Never use it in the steps below, even if it shows more
-  saves: it can hide later ones. Then look for a newer copy: a backup, or a file moved
-  aside.
+  deletes it after at most 7 days, or sooner once there are 3 newer ones. Never use it
+  in the steps below: it can hide later saves. Then look for a newer copy: a backup, or
+  a file moved aside.
   - **A backup:** the newest one is already of the older copy, as each start backs
     up the file it serves. Restore into a new folder with `mandalore backup restore`
     and add `--at` with a time just before the start that first logged this warning,
