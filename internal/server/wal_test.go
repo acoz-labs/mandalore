@@ -277,11 +277,9 @@ func TestLeftoverUpkeepWALIsReclaimed(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The every-minute tasks are due once a minute whatever the tick,
-		// so make them due again rather than wait. Two commits reclaim the
-		// WAL, and this update can be one of them.
-		if _, err := s.upkeep.DB.Writer.Exec("UPDATE jobs_schedule SET next_run_at = 0 WHERE task IN ('embedder', 'adoption sources')"); err != nil {
-			t.Fatal(err)
-		}
+		// so make one due again rather than wait. Two commits reclaim the
+		// WAL, and making it due is only one.
+		runAgain(t, s, "embedder", serverdb.HealthScopeServer)
 		eventually(t, 10*time.Second, "the WAL shrinks", func() bool { return wal() <= upkeepWALBound })
 		after(t, s)
 	})
