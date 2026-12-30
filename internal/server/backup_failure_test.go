@@ -136,9 +136,8 @@ func TestFailingDestinationsLogTheirClassAndWarn(t *testing.T) {
 			mu.Lock()
 			now = now.Add(11 * time.Minute)
 			mu.Unlock()
-			if _, err := s.upkeep.DB.Writer.Exec("UPDATE jobs_schedule SET next_run_at = 0 WHERE task = 'backup'"); err != nil {
-				t.Fatal(err)
-			}
+			runAgain(t, s, taskBackup, "a")
+			runAgain(t, s, taskBackup, serverdb.HealthScopeServer)
 			want := fmt.Sprintf("backup to %s failing for 11m0s: %s", c.dest.Name, c.summary)
 			eventually(t, 5*time.Second, "server status warns with the class", func() bool {
 				health := healthOf(t, cfg)

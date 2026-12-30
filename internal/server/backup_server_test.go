@@ -456,9 +456,8 @@ func TestDatabaseCheckFails(t *testing.T) {
 	if _, err := s.state.DB.Writer.Exec("PRAGMA foreign_keys = OFF; INSERT INTO grants (installation_id, signet_slug, scope) VALUES ('inst-missing', 'a', 'read'); PRAGMA foreign_keys = ON"); err != nil {
 		t.Fatalf("break a foreign key: %v", err)
 	}
-	if _, err := s.upkeep.DB.Writer.Exec("UPDATE jobs_schedule SET next_run_at = 0 WHERE task = 'database check'"); err != nil {
-		t.Fatal(err)
-	}
+	runAgain(t, s, taskDatabaseCheck, "a")
+	runAgain(t, s, taskDatabaseCheck, serverdb.HealthScopeServer)
 	eventually(t, 10*time.Second, "both checks fail", func() bool {
 		got := healthOf(t, c)
 		return got["a/database check"].State == serverdb.HealthFail && got["server/database check"].State == serverdb.HealthFail
@@ -627,9 +626,12 @@ func TestFailedDrillRetriesWithinTheHour(t *testing.T) {
 	}
 	eventually(t, 10*time.Second, "the drill fails", func() bool { return healthOf(t, c)["a/"+taskDrill].State == serverdb.HealthFail })
 	var next int64
-	if err := s.upkeep.DB.Reader.QueryRow("SELECT next_run_at FROM jobs_schedule WHERE task = ? AND signet_slug = 'a'", taskDrill).Scan(&next); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, 10*time.Second, "the next drill scheduled", func() bool { // written after the health
+		if err := s.upkeep.DB.Reader.QueryRow("SELECT next_run_at FROM jobs_schedule WHERE task = ? AND signet_slug = 'a'", taskDrill).Scan(&next); err != nil {
+			t.Fatal(err)
+		}
+		return next != 0
+	})
 	if wait := time.Until(time.Unix(0, next)); wait < 50*time.Minute || wait > upkeep.RetryFailed {
 		t.Fatalf("a failed drill retries in %s", wait)
 	}

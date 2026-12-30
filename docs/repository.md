@@ -350,6 +350,12 @@ Document any required deviation in `docs/development.md`.
   among them) can finish after a test plants a health row and overwrite
   it. A test about how rows are read plants them on a server that isn't
   started (#341).
+- An upkeep run writes its health row, then its next time over whatever the schedule says
+  by then, so a check a test makes due during a run isn't run for it, and a test that saw the
+  health row can still read the old next time. To ask for a run, use `runAgain`
+  (`internal/server`), which waits for the run to end; to read the next time, poll until
+  the run has written it (#513, #522). Nothing in the product asks for a run while one
+  server's upkeep is going; a feature that did would need the scheduler changed first.
 - A guard on what an agent "read" asks what stood at its `base_seq`, not
   what is unchanged since: the blind-write refusal counted only unchanged
   kept elements, so an agent whose kept elements the owner had all edited

@@ -202,6 +202,26 @@ func eventually(t *testing.T, within time.Duration, what string, ok func() bool)
 	}
 }
 
+// runAgain makes a started server's check run once more. A run writes its
+// next time last, after its health row, over whatever the schedule says by
+// then, so a check made due during a run is never run for it (#513). This
+// waits for a next time still ahead, which the run has then written; the
+// second leaves room for the scheduler's slack. One gap is left, between the
+// scheduler's read of the next time and its start of a run: a run that ends
+// there can be followed at once by another with its next time already ahead.
+func runAgain(t *testing.T, s *Server, task, scope string) {
+	t.Helper()
+	eventually(t, 10*time.Second, "the end of the "+task+" run", func() bool {
+		r, err := s.upkeep.DB.Writer.Exec("UPDATE jobs_schedule SET next_run_at = 0 WHERE task = ? AND signet_slug = ? AND next_run_at > ?",
+			task, scope, time.Now().Add(time.Second).UnixNano())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := r.RowsAffected()
+		return err == nil && n == 1
+	})
+}
+
 // Acceptance 1: a client authorized for A is refused on B, and A's writes
 // never reach B's database.
 func TestSignetsAreIsolated(t *testing.T) {

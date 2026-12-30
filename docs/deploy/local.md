@@ -93,7 +93,9 @@ mandalore server status --config ~/.config/mandalore/server.json
 and removes its plist. Logs stay. To move the executable or change the
 configuration path, uninstall and install again. A new version at the same path
 takes effect on the next restart:
-`launchctl kickstart -k gui/$(id -u)/dev.acoz.mandalore.server`.
+`launchctl kickstart -k gui/$(id -u)/dev.acoz.mandalore.server`. If you run
+`mandalore serve` without launchd, wait for the old process to exit before you
+start the new one.
 
 ### A 60-second stop for an existing agent
 
