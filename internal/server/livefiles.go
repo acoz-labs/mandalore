@@ -549,10 +549,10 @@ func (f filesKnown) lastCheck(scope string, last *serverdb.HealthRow) string {
 }
 
 // beside is what to add to "database holds another signet" when a server
-// that was running moments ago didn't answer: it may hold the file that was
-// there before.
+// that is there, or was moments ago, didn't answer: it may hold the file
+// that was there before.
 func (f filesKnown) beside(scope string) string {
-	if f.none == nil || !f.fresh || !f.covers(scope) {
+	if f.none == nil || !f.none.running && !(f.fresh && f.covers(scope)) {
 		return ""
 	}
 	return ". Not checked for this answer: " + f.none.reason + ". " + f.lastCheck(scope, nil) + " Don't stop the server or move any file, and run this again."

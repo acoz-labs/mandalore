@@ -208,6 +208,12 @@ func TestStatusRepeatsUntilTwoAnswersAgree(t *testing.T) {
 			t.Errorf("%+v", row)
 		}
 	})
+	t.Run("different answers, then silence", func(t *testing.T) {
+		answers(t, s, unchecked, ok, nil)
+		if row := filesRow(t, s); row.State != "warn" || !strings.HasPrefix(row.Message, notChecked+"the server's answers kept changing") {
+			t.Errorf("%+v", row)
+		}
+	})
 	t.Run("silence", func(t *testing.T) {
 		asked := answers(t, s, nil)
 		began := time.Now()

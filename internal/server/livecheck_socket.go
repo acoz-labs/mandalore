@@ -322,7 +322,8 @@ func askLive(ctx context.Context, c Config) (liveAnswer, *unanswered) {
 		}
 		paths[key] = d.Path
 	}
-	holds := func(scope, role, path string) bool { return paths[scope+"\x00"+role] == path }
+	// The server opens and reports the cleaned path.
+	holds := func(scope, role, path string) bool { return paths[scope+"\x00"+role] == filepath.Clean(path) }
 	for _, sc := range c.Signets {
 		if !holds(sc.Slug, roleSignet, sc.Database) {
 			return liveAnswer{}, otherConfig

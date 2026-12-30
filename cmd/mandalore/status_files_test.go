@@ -238,10 +238,24 @@ func TestStatusWithoutAnAnswer(t *testing.T) {
 			// wrong signet_id, so it fails, and says so while a server may run.
 			put(t, other, s.signet())
 			got := runProgram(t, "", "server", "status", "--config", s.config())
-			t.Log(got.stdout)
 			mayRun := strings.Contains(got.stdout, "Don't stop the server or move any file, and run this again.")
 			if got.code != 1 || mayRun != (sig == syscall.SIGSTOP) {
 				t.Errorf("another signet's file: exit %d: %s", got.code, got.stdout)
+			}
+			if sig == syscall.SIGSTOP { // frozen for so long that its record is old
+				var old map[string]any
+				live := filepath.Join(s.dir, "state", "live-check.json")
+				if err := json.Unmarshal(mustRead(t, live), &old); err != nil {
+					t.Fatal(err)
+				}
+				old["written_at"] = time.Now().Add(-time.Hour).UnixNano()
+				raw, _ := json.Marshal(old)
+				if err := os.WriteFile(live, raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if got := runProgram(t, "", "server", "status", "--config", s.config()); got.code != 1 || !strings.Contains(got.stdout, "Don't stop the server or move any file, and run this again.") {
+					t.Errorf("with an old record: exit %d: %s", got.code, got.stdout)
+				}
 			}
 		})
 	}

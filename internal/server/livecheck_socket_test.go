@@ -245,6 +245,60 @@ func TestLiveCheckRunsOnlyWhileTheFilesAreHeld(t *testing.T) {
 	}
 }
 
+// An untidy path in the configuration is still the database the server holds.
+func TestLiveCheckOfAnUntidyPath(t *testing.T) {
+	c := testConfig(t, testfixture.NewServerSignet(t, "alpha"))
+	c.StateDir = filepath.Join(embedtest.ShortDir(t), "state")
+	dir, file := filepath.Split(c.Signets[0].Database)
+	c.Signets[0].Database = dir + "./" + file
+	startServerUntil(t, context.Background(), c)
+	if _, none := askLive(context.Background(), c); none != nil {
+		t.Errorf("%s: %s", c.Signets[0].Database, none.reason)
+	}
+}
+
+// Many callers at once hold at most eight of the server's descriptors, and
+// all get their answer.
+func TestLiveCheckHoldsFewCallersAtOnce(t *testing.T) {
+	c, s := askable(t)
+	startUntilCleanup(t, context.Background(), s)
+	descriptors := func() int {
+		d, err := os.Open("/dev/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		names, _ := d.Readdirnames(-1)
+		return len(names)
+	}
+	inside, release := make(chan struct{}), make(chan struct{})
+	go s.asked.ask(func() (liveAnswer, bool) { close(inside); <-release; return liveAnswer{}, true })
+	<-inside
+	const callers = 40
+	before := descriptors()
+	var clients []net.Conn
+	for range callers {
+		conn, err := net.Dial("unix", c.liveSocket())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		clients = append(clients, conn)
+	}
+	time.Sleep(300 * time.Millisecond) // for the server to take what it takes
+	// Room for descriptors the server's other work opens meanwhile.
+	if held := descriptors() - before - callers; held < 1 || held > liveQuestions+8 {
+		t.Errorf("the server holds about %d of %d callers", held, callers)
+	}
+	close(release)
+	for i, conn := range clients {
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		if raw, err := io.ReadAll(conn); err != nil || len(raw) == 0 {
+			t.Fatalf("caller %d: %q %v", i, raw, err)
+		}
+	}
+}
+
 // Several changed databases are confirmed at the same time.
 func TestLiveCheckConfirmsChangesTogether(t *testing.T) {
 	c, s := askable(t)
@@ -287,7 +341,7 @@ func TestLiveCheckTakesNoLock(t *testing.T) {
 		if !strings.Contains(a, `"version":1`) {
 			t.Errorf("no answer: %q", a)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(2 * time.Second): // under the store's wait for a write lock
 		t.Error("the check waits for a lock saves take")
 	}
 }
