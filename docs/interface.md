@@ -395,7 +395,7 @@ reaches 3.0 through `mandalore migrate from-2x`.
   empty file, then puts the archive in its place. A kill between the two leaves the
   empty file, and what another program writes into it in that instant is lost. An empty
   leftover holds nothing and the signet is unchanged: delete it and export again, as
-  export refuses a taken name.
+  export refuses a taken name. The kill leaves its [working files](privacy.md#copies-a-killed-command-leaves) too.
   `mandalore signet import ARCHIVE --into DIR` loads one into a
   new `DIR/signet.db`, checking every hash and count, and never merges into an
   existing signet. Both print the signet ID and each table's row count; the
