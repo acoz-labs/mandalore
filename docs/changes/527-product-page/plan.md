@@ -94,6 +94,7 @@ Forced by the new address, or asked for in the issue:
 - The canonical URL, `og:url`, share image URL, sitemap and `robots.txt` name the new address.
 - A small "by Acoz Labs" link to <https://acoz.dev> in the footer, beside "Built by Anthony
   Costanzo". The top bar already links there and has no spare room on a phone.
+  Each "·" there is bound to the text before it, so no line of the footer starts with one at any width.
 - Links to `/`, `/whoami/`, `/open-source/`, the two blog links and `/rss.xml` get
   `https://acoz.dev` in front, so they reach the same places.
 
