@@ -1060,9 +1060,13 @@ Document any required deviation in `docs/development.md`.
   of three rounds on one kept connection had passed. The page's check opens a new
   connection for each request, asks for the page 20 times a round, and needs 90 s of
   good rounds (#527).
-- Cloudflare adds its analytics script to this zone's pages, and its own text to
-  `robots.txt`, only for some requests: `curl` gets the page as uploaded and a browser
-  doesn't. Compare a live page as both (#527).
+- Cloudflare adds its analytics script to every HTML answer in this zone, the 404 page
+  included, unless the request says `Accept: */*`, as `curl` does. Go's client sends no
+  `Accept`, so it gets the script: the page's first check allowed it only on its
+  browser-like request, and failed on the right page. Allow it on any HTML answer, there
+  or not. The preview's address is outside the zone, so no preview shows this; a fake
+  server must copy what the real address does. Cloudflare also adds its own text to
+  `robots.txt` (#527).
 - `html/template` drops HTML comments, so a marker for a trial deploy goes in an
   attribute. Check that it is in the built page first: a rollback rehearsal between two
   equal builds switches nothing and still passes (#527).
