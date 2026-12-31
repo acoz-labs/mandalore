@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,21 @@ func TestTheRepositorysPage(t *testing.T) {
 	}
 	if n := strings.Count(html, `<article class="release-entry"`); n != len(s.releases) {
 		t.Errorf("the page has %d releases of %d", n, len(s.releases))
+	}
+	for _, id := range []string{"story", "install", "hyperdrive", "step-by-step", "changelog", "from-2x"} {
+		if strings.Count(html, ` id="`+id+`"`) != 1 {
+			t.Errorf("the page doesn't have one #%s", id)
+		}
+	}
+	// What a release removed is named only in the changelog.
+	start := strings.Index(html, `id="changelog"`)
+	end := start + strings.Index(html[start:], "</section>")
+	if gone := regexp.MustCompile(`(?i)canvas|\bboards?\b|whiteboard|puck|excalidraw|holotable`).FindString(html[:start] + html[end:]); gone != "" {
+		t.Errorf("%q is named outside the changelog", gone)
+	}
+	body := html[strings.Index(html, "<body"):start]
+	if gone := regexp.MustCompile(`Codex|\bPi\b|Git[- ]backed|Razor Crest|mandalore menu|Hyperdrive`).FindString(body); gone != "" {
+		t.Errorf("%q is named before the changelog", gone)
 	}
 	// Every local address the page or its styles use is a file of the build.
 	for _, text := range []string{html, string(s.files["/404.html"]), string(s.files["/mandalore.css"])} {

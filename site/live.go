@@ -40,10 +40,16 @@ type target struct {
 	preview bool
 }
 
+// pageSamples is how often a round asks for the page itself.
+const pageSamples = 20
+
 type liveClient struct{ http *http.Client }
 
+// newLiveClient opens a connection a request. For about a minute after a
+// deployment Cloudflare answers some connections with the version before it,
+// and one kept connection would hide that.
 func newLiveClient() *liveClient {
-	return &liveClient{&http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &liveClient{&http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (l *liveClient) get(ctx context.Context, url string, browser bool) (*http.Response, []byte, error) {
@@ -124,5 +130,23 @@ func (l *liveClient) checkLive(ctx context.Context, at target, s site) (script s
 			fail("http doesn't redirect to %s/: HTTP %d", at.https, response.StatusCode)
 		}
 	}
-	return script, errors.Join(wrong...)
+	if len(wrong) > 0 {
+		return "", errors.Join(wrong...)
+	}
+	for n := range pageSamples {
+		if response, body := fetch("/", http.StatusOK, false); response != nil && !bytes.Equal(body, s.files["/index.html"]) {
+			fail("request %d of %d in a row got another page than this build's", n+1, pageSamples)
+		}
+		if len(wrong) > 0 {
+			return "", errors.Join(wrong...)
+		}
+	}
+	return script, nil
+}
+
+// answers says whether the address gives any HTTP answer at all, as it
+// doesn't before its certificate is ready.
+func (l *liveClient) answers(ctx context.Context, at target) bool {
+	_, _, err := l.get(ctx, at.https+"/", false)
+	return err == nil
 }

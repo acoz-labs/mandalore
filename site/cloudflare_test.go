@@ -303,29 +303,30 @@ func TestNoChangeLeavesForAnotherTarget(t *testing.T) {
 		body                 any
 	}
 	cases := map[string]request{
-		"create, production address":  {productionWorker, "POST", "workers", create(productionWorker, true, false)},
-		"create, preview addresses":   {productionWorker, "POST", "workers", create(productionWorker, false, true)},
-		"create, no address settings": {productionWorker, "POST", "workers", map[string]any{"name": productionWorker}},
-		"create, more settings":       {productionWorker, "POST", "workers", map[string]any{"name": productionWorker, "subdomain": map[string]any{"enabled": false, "previews_enabled": false}, "tags": []string{"x"}}},
-		"create, no body":             {productionWorker, "POST", "workers", nil},
-		"delete our Worker":           {productionWorker, "DELETE", "scripts/" + productionWorker, nil},
-		"replace our script":          {productionWorker, "PUT", "scripts/" + productionWorker, nil},
-		"climb out":                   {productionWorker, "POST", "scripts/" + productionWorker + "/../acoz-dev/deployments", nil},
-		"escaped climb":               {productionWorker, "POST", "scripts/" + productionWorker + "%2f..%2facoz-dev/deployments", nil},
-		"extra option":                {productionWorker, "POST", "workers/" + productionWorker + "/versions?deploy=true", nil},
-		"files with the main token":   {productionWorker, "POST", "assets/upload?base64=true", nil},
-		"another hostname":            {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["hostname"] = "acoz.dev" })},
-		"a hostname beside ours":      {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["hostname"] = "www.mandalore.acoz.dev" })},
-		"domain to another Worker":    {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["service"] = "acoz-dev" })},
-		"domain, another zone":        {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["zone_name"] = "example.com" })},
-		"domain over a DNS record":    {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["override_existing_origin"] = true })},
-		"domain from the preview":     {previewWorker, "PUT", "domains", domainBody(func(map[string]any) {})},
-		"detach acoz.dev by ID":       {productionWorker, "DELETE", "domains/aa11", nil},
-		"detach an unknown ID":        {productionWorker, "DELETE", "domains/cc33", nil},
-		"detach our domain elsewhere": {productionWorker, "DELETE", "domains/dd44", nil},
-		"detach from the preview":     {previewWorker, "DELETE", "domains/ee55", nil},
-		"a client for acoz-dev":       {"acoz-dev", "POST", "scripts/acoz-dev/deployments", nil},
-		"a client for no Worker":      {"", "POST", "scripts//deployments", nil},
+		"create, production address":          {productionWorker, "POST", "workers", create(productionWorker, true, false)},
+		"create, preview addresses":           {productionWorker, "POST", "workers", create(productionWorker, false, true)},
+		"create, no address settings":         {productionWorker, "POST", "workers", map[string]any{"name": productionWorker}},
+		"create, more settings":               {productionWorker, "POST", "workers", map[string]any{"name": productionWorker, "subdomain": map[string]any{"enabled": false, "previews_enabled": false}, "tags": []string{"x"}}},
+		"create, no body":                     {productionWorker, "POST", "workers", nil},
+		"delete our Worker":                   {productionWorker, "DELETE", "scripts/" + productionWorker, nil},
+		"replace our script":                  {productionWorker, "PUT", "scripts/" + productionWorker, nil},
+		"climb out":                           {productionWorker, "POST", "scripts/" + productionWorker + "/../acoz-dev/deployments", nil},
+		"escaped climb":                       {productionWorker, "POST", "scripts/" + productionWorker + "%2f..%2facoz-dev/deployments", nil},
+		"extra option":                        {productionWorker, "POST", "workers/" + productionWorker + "/versions?deploy=true", nil},
+		"files with the main token":           {productionWorker, "POST", "assets/upload?base64=true", nil},
+		"another hostname":                    {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["hostname"] = "acoz.dev" })},
+		"a hostname beside ours":              {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["hostname"] = "www.mandalore.acoz.dev" })},
+		"domain to another Worker":            {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["service"] = "acoz-dev" })},
+		"domain, another zone":                {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["zone_name"] = "example.com" })},
+		"domain over a DNS record":            {productionWorker, "PUT", "domains", domainBody(func(b map[string]any) { b["override_existing_origin"] = true })},
+		"domain from the preview":             {previewWorker, "PUT", "domains", domainBody(func(map[string]any) {})},
+		"detach acoz.dev by ID":               {productionWorker, "DELETE", "domains/aa11", nil},
+		"detach another domain of our Worker": {productionWorker, "DELETE", "domains/ab77", nil},
+		"detach an unknown ID":                {productionWorker, "DELETE", "domains/cc33", nil},
+		"detach our domain elsewhere":         {productionWorker, "DELETE", "domains/dd44", nil},
+		"detach from the preview":             {previewWorker, "DELETE", "domains/ee55", nil},
+		"a client for acoz-dev":               {"acoz-dev", "POST", "scripts/acoz-dev/deployments", nil},
+		"a client for no Worker":              {"", "POST", "scripts//deployments", nil},
 	}
 	for _, own := range []string{productionWorker, previewWorker} {
 		for _, other := range []string{"acoz-dev", "unknown", productionWorker, previewWorker} {
@@ -340,6 +341,7 @@ func TestNoChangeLeavesForAnotherTarget(t *testing.T) {
 	}
 	f := newFakeCloudflare(t)
 	f.domains = append(f.domains,
+		map[string]any{"id": "ab77", "hostname": "www.mandalore.acoz.dev", "service": productionWorker, "zone_id": testZone, "zone_name": zone},
 		map[string]any{"id": "dd44", "hostname": domain, "service": "acoz-dev", "zone_id": testZone, "zone_name": zone},
 		map[string]any{"id": "ee55", "hostname": domain, "service": productionWorker, "zone_id": testZone, "zone_name": zone})
 	for name, c := range cases {
@@ -360,6 +362,36 @@ func TestNoChangeLeavesForAnotherTarget(t *testing.T) {
 	// The right one is let through.
 	if err := f.client(productionWorker).detach(ctx, "ee55"); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestOnlyOurCredentialAndNoRedirects(t *testing.T) {
+	ctx, reached := context.Background(), 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached++
+		w.Header().Set("Location", r.URL.Path+"/again")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer api.Close()
+	c, err := newCloudflare(api.URL, testAccount, testToken, productionWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := "scripts/" + productionWorker + "/deployments"
+	for _, bearer := range []string{"another-token", ""} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			err := c.send(ctx, "test", method, own, "application/json", bearer, nil, nil)
+			if err == nil || !strings.Contains(err.Error(), "unexpected credential") || reached != 0 {
+				t.Errorf("%s with %q: %v, sent %d", method, bearer, err, reached)
+			}
+		}
+	}
+	if err := c.call(ctx, "test", http.MethodGet, own, nil, nil); err == nil || !strings.Contains(err.Error(), "HTTP 307") || reached != 1 {
+		t.Errorf("a redirect from Cloudflare: %v after %d requests", err, reached)
+	}
+	reached = 0
+	if _, err := readPublished(ctx, api.URL); err == nil || !strings.Contains(err.Error(), "HTTP 307") || reached != 1 {
+		t.Errorf("a redirect from GitHub: %v after %d requests", err, reached)
 	}
 }
 

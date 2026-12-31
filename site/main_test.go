@@ -36,6 +36,12 @@ type world struct {
 	env     map[string]string
 	receipt string
 	runs    int
+	waits   int // Between rounds of the live check.
+	onWait  func()
+	onHTTP  http.HandlerFunc // Answers http instead of the redirect.
+
+	previewHost  string
+	closePreview func()
 }
 
 func onGitHub(version, day string) map[string]any {
@@ -67,8 +73,28 @@ func newWorld(t *testing.T) *world {
 		production: target{https: live.URL},
 		previewAt:  func(context.Context, *cloudflare) (string, error) { return preview.URL, nil },
 		mainTip:    func(context.Context) (string, error) { return w.head(), nil },
-		sleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+		waitLive:   100 * time.Second, waitFirst: 400 * time.Second,
+		sleep: func(ctx context.Context, _ time.Duration) error {
+			w.f.mu.Lock() // The fake site reads these too.
+			defer w.f.mu.Unlock()
+			w.waits++
+			if w.onWait != nil {
+				w.onWait()
+			}
+			return ctx.Err()
+		},
 	}
+	plain := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if w.onHTTP != nil {
+			w.onHTTP(rw, r)
+			return
+		}
+		rw.Header().Set("Location", live.URL+r.URL.Path)
+		rw.WriteHeader(http.StatusMovedPermanently)
+	}))
+	t.Cleanup(plain.Close)
+	w.production.http = plain.URL
+	w.previewHost, w.closePreview = strings.TrimPrefix(preview.URL, "http://"), preview.Close
 	w.sh("init", "-q", "-b", "main")
 	w.commit()
 	return w
@@ -281,39 +307,169 @@ func TestVerifyNeedsTheHighestPublishedVersion(t *testing.T) {
 	_, err = w.do("verify")
 	wantError(t, "GitHub unreadable", err, "cannot read GitHub's releases")
 	w.status = 200
-	for name, serve := range map[string]func(http.ResponseWriter, *http.Request) bool{
-		"a script of another host": func(rw http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/" || !strings.HasPrefix(r.Header.Get("User-Agent"), "Mozilla/") {
-				return false
-			}
-			page := w.f.version[w.f.active[productionWorker]].files["/index.html"]
-			rw.Header().Set("Content-Type", page.kind)
-			rw.Write(bytes.Replace(page.data, []byte("</body>"), []byte(`<script src="https://example.com/x.js"></script></body>`), 1))
-			return true
-		},
-		"a missing file": func(rw http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path == "/favicon.svg" {
-				rw.WriteHeader(404)
-			}
-			return r.URL.Path == "/favicon.svg"
-		},
-		"another content type": func(rw http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/favicon.svg" {
-				return false
-			}
-			rw.Header().Set("Content-Type", "text/plain")
-			rw.Write(w.f.version[w.f.active[productionWorker]].files["/favicon.svg"].data)
-			return true
-		},
-		"noindex on the real page": func(rw http.ResponseWriter, _ *http.Request) bool {
-			rw.Header().Set("X-Robots-Tag", "noindex")
+}
+
+// serveInstead answers one path of the production site with something else.
+func (w *world) serveInstead(path string, status int, change func([]byte) []byte) {
+	w.f.onServe = func(rw http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != path {
 			return false
-		},
-	} {
-		w.f.onServe = serve
-		_, err = w.do("verify")
-		wantError(t, name, err, "isn't this build")
+		}
+		name := path
+		if path == "/" {
+			name = "/index.html"
+		}
+		file, ok := w.f.version[w.f.active[productionWorker]].files[name]
+		if !ok {
+			file = w.f.version[w.f.active[productionWorker]].files["/404.html"]
+		}
+		rw.Header().Set("Content-Type", file.kind)
+		rw.WriteHeader(status)
+		rw.Write(change(bytes.Clone(file.data)))
+		return true
 	}
+}
+
+func TestLiveCheckCatches(t *testing.T) {
+	w := newWorld(t)
+	w.firstPublish()
+	same := func(b []byte) []byte { return b }
+	oneByte := func(b []byte) []byte { b[len(b)/2] ^= 1; return b }
+	for name, c := range map[string]struct {
+		set  func()
+		want string
+	}{
+		"another font":       {func() { w.serveInstead("/mandalore/BarlowCondensed-Bold.ttf", 200, oneByte) }, "BarlowCondensed-Bold.ttf isn't this build's"},
+		"another stylesheet": {func() { w.serveInstead("/mandalore.css", 200, oneByte) }, "/mandalore.css isn't this build's"},
+		"another share card": {func() { w.serveInstead("/mandalore/social.png", 200, oneByte) }, "social.png isn't this build's"},
+		"only Cloudflare's robots.txt": {func() {
+			w.serveInstead("/robots.txt", 200, func([]byte) []byte { return []byte("# Cloudflare's own rules\n") })
+		}, "/robots.txt doesn't hold this build's"},
+		"a missing page that says 200": {func() { w.serveInstead("/no-such-page", 200, same) }, "/no-such-page: HTTP 200, not 404"},
+		"a missing file":               {func() { w.serveInstead("/favicon.svg", 404, same) }, "/favicon.svg: HTTP 404"},
+		"http that serves the page":    {func() { w.onHTTP = func(rw http.ResponseWriter, _ *http.Request) {} }, "http doesn't redirect"},
+		"http that redirects elsewhere": {func() {
+			w.onHTTP = func(rw http.ResponseWriter, _ *http.Request) {
+				rw.Header().Set("Location", "https://example.com/")
+				rw.WriteHeader(301)
+			}
+		}, "http doesn't redirect"},
+		"another content type": {func() {
+			w.f.onServe = func(rw http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == "/favicon.svg" {
+					rw.Header().Set("Content-Type", "text/plain")
+					rw.Write(w.f.version[w.f.active[productionWorker]].files["/favicon.svg"].data)
+				}
+				return r.URL.Path == "/favicon.svg"
+			}
+		}, "the content type is"},
+		"noindex on the real page": {func() {
+			w.f.onServe = func(rw http.ResponseWriter, _ *http.Request) bool {
+				rw.Header().Set("X-Robots-Tag", "noindex")
+				return false
+			}
+		}, "X-Robots-Tag"},
+		"a script of another host": {func() {
+			w.f.onServe = func(rw http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/" || !strings.HasPrefix(r.Header.Get("User-Agent"), "Mozilla/") {
+					return false
+				}
+				page := w.f.version[w.f.active[productionWorker]].files["/index.html"]
+				rw.Header().Set("Content-Type", page.kind)
+				rw.Write(bytes.Replace(page.data, []byte("</body>"), []byte(`<script src="https://example.com/x.js"></script></body>`), 1))
+				return true
+			}
+		}, "beyond Cloudflare's analytics script"},
+	} {
+		w.f.onServe, w.onHTTP = nil, nil
+		c.set()
+		_, err := w.do("verify")
+		wantError(t, name, err, "isn't this build after", c.want)
+	}
+	w.f.onServe, w.onHTTP = nil, nil
+	if _, err := w.do("verify"); err != nil {
+		t.Errorf("the right page: %v", err)
+	}
+}
+
+// Cloudflare goes on answering some requests with the version before for
+// about a minute. One such answer starts the count of good rounds again.
+func TestOldAnswersHoldThePassBack(t *testing.T) {
+	w := newWorld(t)
+	w.firstPublish()
+	stale := func(every, until int) {
+		n := 0
+		w.waits = 0
+		w.f.onServe = func(rw http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/" || w.waits >= until {
+				return false
+			}
+			if n++; n%every != 0 {
+				return false
+			}
+			rw.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(rw, "the version before")
+			return true
+		}
+	}
+	// One old answer in 20 requests, for six rounds.
+	stale(20, 6)
+	if _, err := w.do("verify"); err != nil {
+		t.Fatal(err)
+	}
+	if want := 6 + goodRounds - 1; w.waits != want {
+		t.Errorf("it passed after %d waits, not %d", w.waits, want)
+	}
+	if span := (goodRounds - 1) * roundEvery; span < 75*time.Second {
+		t.Errorf("the good rounds span only %s", span)
+	}
+	// A single old answer, late among good rounds.
+	w.waits = 0
+	spoiled := false
+	w.f.onServe = func(rw http.ResponseWriter, r *http.Request) bool {
+		if spoiled || w.waits != goodRounds-2 || r.URL.Path != "/" {
+			return false
+		}
+		spoiled = true
+		fmt.Fprint(rw, "the version before")
+		return true
+	}
+	if _, err := w.do("verify"); err != nil || w.waits != goodRounds-2+goodRounds {
+		t.Errorf("after one old answer: %d waits, %v", w.waits, err)
+	}
+	stale(20, 1<<30)
+	_, err := w.do("verify")
+	wantError(t, "old answers that never stop", err, "in a row got another page")
+}
+
+// An address without its certificate gives no answer: connections break.
+func TestAFirstPublishCutOffBeforeItsCertificate(t *testing.T) {
+	w := newWorld(t)
+	ready := false
+	w.f.onServe = func(rw http.ResponseWriter, _ *http.Request) bool {
+		if !ready {
+			panic(http.ErrAbortHandler)
+		}
+		return false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	w.onWait = cancel
+	file := filepath.Join(t.TempDir(), "cut-off.json")
+	if err := w.run(ctx, w.publishArgs("--attach-domain", domain, "--receipt", file)); err == nil {
+		t.Fatal("the interrupted publish passed")
+	}
+	before := len(w.f.changes)
+	w.waits = 0
+	w.onWait = func() { ready = time.Duration(w.waits)*roundEvery > w.waitLive+50*time.Second }
+	r, err := w.do(w.publishArgs()...)
+	if err != nil || r.Deployed || r.Version == "" || len(w.f.changes) != before {
+		t.Errorf("rerun: %v, %+v, changes %v", err, r, w.f.changes[before:])
+	}
+	// Once it has answered, a wrong page gets only the usual wait.
+	w.waits, w.onWait = 0, nil
+	w.serveInstead("/", 200, func([]byte) []byte { return []byte("another page") })
+	_, err = w.do(w.publishArgs()...)
+	wantError(t, "a wrong page", err, "isn't this build after "+w.waitLive.String())
 }
 
 func TestRollback(t *testing.T) {
@@ -345,6 +501,12 @@ func TestRollback(t *testing.T) {
 	if w.f.active[productionWorker] != first.Version {
 		t.Error("it didn't switch the version")
 	}
+	w.status = 500
+	r, err = w.do(back...)
+	wantError(t, "rollback with GitHub unreadable", err, "couldn't be checked", "cannot read GitHub's releases")
+	if errors.Is(err, errUnfinished) || r.State != "failed" {
+		t.Errorf("GitHub unreadable counts as unfinished: %+v", r)
+	}
 }
 
 func TestPreviewNeverReadsGitHub(t *testing.T) {
@@ -369,6 +531,17 @@ func TestPreviewNeverReadsGitHub(t *testing.T) {
 	w.sh("checkout", "-q", old)
 	if _, err := w.do("rollback", "--worker", previewWorker, "--version", first.Version); err != nil {
 		t.Fatal(err)
+	}
+	w.f.onServe = func(rw http.ResponseWriter, r *http.Request) bool { rw.WriteHeader(500); return true }
+	r, err := w.do("rollback", "--worker", previewWorker, "--version", first.Version)
+	wantError(t, "a broken preview", err, "HTTP 500")
+	w.closePreview()
+	down, err2 := w.do("rollback", "--worker", previewWorker, "--version", first.Version)
+	wantError(t, "a preview that doesn't answer", err2, "PREVIEW")
+	for _, text := range []string{r.Error, down.Error, err.Error(), err2.Error()} {
+		if strings.Contains(text, w.previewHost) {
+			t.Errorf("the preview's address shows: %s", text)
+		}
 	}
 	if w.reads > 0 {
 		t.Errorf("read GitHub %d times", w.reads)

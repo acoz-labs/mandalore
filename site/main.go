@@ -44,14 +44,15 @@ published release is unfinished again.
 
 const (
 	roundEvery   = 10 * time.Second
-	goodRounds   = 3
+	goodRounds   = 10 // They span 90 s, longer than old answers were seen after a deployment.
 	waitForLive  = 5 * time.Minute
-	waitForFirst = 30 * time.Minute // The first certificate.
+	waitForFirst = 30 * time.Minute // While the address has no certificate yet.
 )
 
 var (
 	errUsage      = errors.New("usage")
 	errUnfinished = errors.New("a published release is unfinished")
+	errBehind     = errors.New("the page's releases aren't GitHub's published ones, so a release isn't finished")
 	fullSHA       = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
@@ -67,6 +68,8 @@ type program struct {
 	previewAt     func(context.Context, *cloudflare) (string, error)
 	mainTip       func(context.Context) (string, error)
 	sleep         func(context.Context, time.Duration) error
+	waitLive      time.Duration
+	waitFirst     time.Duration
 }
 
 // receipt records one run. It never holds the credential, the account or an
@@ -113,6 +116,7 @@ func main() {
 		production: target{https: address, http: "http://" + domain},
 		previewAt:  func(ctx context.Context, c *cloudflare) (string, error) { return c.previewAddress(ctx) },
 		mainTip:    mainTip,
+		waitLive:   waitForLive, waitFirst: waitForFirst,
 		sleep: func(ctx context.Context, d time.Duration) error {
 			select {
 			case <-ctx.Done():
@@ -329,9 +333,13 @@ func (p *program) connect(worker string) (*cloudflare, error) {
 	return newCloudflare(p.cloudflareAPI, account, token, worker)
 }
 
-// settle checks the live address until it is right three times in a row.
-func (p *program) settle(ctx context.Context, at target, s site, limit time.Duration) (script string, err error) {
-	live, good := newLiveClient(), 0
+// settle checks the live address until it is right goodRounds times in a row. With
+// first, it waits longer for as long as the address gives no answer at all.
+func (p *program) settle(ctx context.Context, at target, s site, first bool) (script string, err error) {
+	live, good, limit := newLiveClient(), 0, p.waitLive
+	if first {
+		limit = p.waitFirst
+	}
 	for waited := time.Duration(0); ; waited += roundEvery {
 		script, err = live.checkLive(ctx, at, s)
 		if err == nil {
@@ -345,8 +353,16 @@ func (p *program) settle(ctx context.Context, at target, s site, limit time.Dura
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		if first && (err == nil || live.answers(ctx, at)) {
+			first, limit = false, min(limit, waited+p.waitLive)
+		}
 		if waited >= limit && good == 0 {
-			return "", fmt.Errorf("the live page isn't this build after %s:\n%w", limit, err)
+			text := err.Error()
+			if at.preview {
+				// The preview's address holds the account's name.
+				text = strings.ReplaceAll(text, strings.TrimPrefix(strings.TrimPrefix(at.https, "https://"), "http://"), "PREVIEW")
+			}
+			return "", fmt.Errorf("the live page isn't this build after %s:\n%s", waited, text)
 		}
 		if err := p.sleep(ctx, roundEvery); err != nil {
 			return "", err
@@ -381,7 +397,7 @@ func (p *program) upToDate(ctx context.Context, s site, r *receipt) error {
 	p.say("Highest published release: %s. Most recently published: %s, on %s.", all[0].Version, last.Version, last.Date)
 	if problems := compareReleases(s.releases, s.undated, all); len(problems) > 0 {
 		r.Unfinished = problems
-		return fmt.Errorf("the page's releases aren't GitHub's published ones, so a release isn't finished:\n- %s", strings.Join(problems, "\n- "))
+		return fmt.Errorf("%w:\n- %s", errBehind, strings.Join(problems, "\n- "))
 	}
 	return nil
 }
@@ -396,11 +412,11 @@ func (p *program) verify(ctx context.Context, o options, r *receipt) error {
 	if err != nil {
 		return err
 	}
-	return p.confirm(ctx, s, r, waitForLive)
+	return p.confirm(ctx, s, r, false)
 }
 
-func (p *program) confirm(ctx context.Context, s site, r *receipt, limit time.Duration) error {
-	script, err := p.settle(ctx, p.production, s, limit)
+func (p *program) confirm(ctx context.Context, s site, r *receipt, first bool) error {
+	script, err := p.settle(ctx, p.production, s, first)
 	if err != nil {
 		return err
 	}
@@ -465,14 +481,14 @@ func (p *program) preview(ctx context.Context, o options, r *receipt) error {
 	if r.PreviousVersion != "" {
 		if _, err := newLiveClient().checkLive(ctx, at, s); err == nil {
 			p.say("Nothing to deploy: %s already serves this build.", url)
-			_, err := p.settle(ctx, at, s, waitForLive)
+			_, err := p.settle(ctx, at, s, false)
 			return err
 		}
 	}
 	if err := p.put(ctx, c, s, r); err != nil {
 		return err
 	}
-	if _, err := p.settle(ctx, at, s, waitForLive); err != nil {
+	if _, err := p.settle(ctx, at, s, false); err != nil {
 		return err
 	}
 	p.say("%s serves this build.", url)
@@ -531,23 +547,34 @@ func (p *program) publish(ctx context.Context, o options, r *receipt) error {
 	if ours != nil && r.PreviousVersion != "" {
 		if _, err := newLiveClient().checkLive(ctx, p.production, s); err == nil {
 			p.say("Nothing to publish: the live page is already this build.")
-			return p.confirm(ctx, s, r, waitForLive)
+			return p.confirm(ctx, s, r, false)
 		}
 	}
-	if err := p.put(ctx, c, s, r); err != nil {
+	// A first publish cut off while the certificate was pending: this commit is
+	// deployed already, and there is only the address to wait for.
+	pending := false
+	if ours != nil && r.PreviousVersion != "" && !newLiveClient().answers(ctx, p.production) {
+		from, err := c.commitOf(ctx, r.PreviousVersion)
+		if err != nil {
+			return err
+		}
+		pending = from == head
+	}
+	if pending {
+		r.Version = r.PreviousVersion
+		p.say("Nothing to upload: version %s, from this commit, is deployed already. Waiting for the address to answer.", r.Version)
+	} else if err := p.put(ctx, c, s, r); err != nil {
 		return err
 	}
-	limit := waitForLive
 	if ours == nil {
 		if err := c.attach(ctx, zoneID); err != nil {
 			return err
 		}
-		limit = waitForFirst
-		p.say("Attached %s. Waiting up to %s for its certificate.", domain, limit)
+		p.say("Attached %s. Waiting up to %s for its certificate.", domain, p.waitFirst)
 	}
-	if err := p.confirm(ctx, s, r, limit); err != nil {
+	if err := p.confirm(ctx, s, r, true); err != nil {
 		back := "to take the address down: bin/product-page detach-domain --worker " + productionWorker + " --domain " + domain + " --receipt FILE"
-		if r.PreviousVersion != "" {
+		if r.PreviousVersion != "" && !pending {
 			back = "to go back, from a checkout of the commit that version was built from: bin/product-page rollback --worker " + productionWorker + " --version " + r.PreviousVersion + " --receipt FILE"
 		}
 		return fmt.Errorf("deployed, but not confirmed, so the release isn't finished: %w\nRun bin/product-page verify to check again, or %s", err, back)
@@ -632,15 +659,18 @@ func (p *program) rollback(ctx context.Context, o options, r *receipt) error {
 			return err
 		}
 	}
-	if r.AnalyticsScript, err = p.settle(ctx, at, s, waitForLive); err != nil {
+	if r.AnalyticsScript, err = p.settle(ctx, at, s, false); err != nil {
 		return err
 	}
 	p.say("%s serves version %s again, showing Mandalore %s.", at.https, o.version, s.releases[0].Version)
 	if at.preview {
 		return nil
 	}
-	if err := p.upToDate(ctx, s, r); err != nil {
+	switch err := p.upToDate(ctx, s, r); {
+	case errors.Is(err, errBehind):
 		return fmt.Errorf("the older page is live, but %w: %w", errUnfinished, err)
+	case err != nil:
+		return fmt.Errorf("the older page is live, but whether it lacks a published release couldn't be checked: %w", err)
 	}
 	return nil
 }
