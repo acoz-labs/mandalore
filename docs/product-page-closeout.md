@@ -1,82 +1,163 @@
 # Product-page release closeout
 
-The release maintainer owns this checklist for each stable Mandalore release.
-Product publication and website publication are separate deliveries. This is a
-required operational closeout step, not an automatic Actions or deployment gate.
+The release maintainer puts each stable Mandalore release on the product page,
+<https://mandalore.acoz.dev>, as the last step before finalizing it. **A release
+isn't finished until the live page shows it**: `product-page-live` is a release
+criterion in `.sdlc/config.json`.
 
-## Prepare and verify
+The page is built from this repository by `bin/product-page` (`site/`). Its
+version, dates and changelog come from the last section of each
+`docs/releases/X.Y.Z.md`, and nowhere else.
 
-1. Verify the published, non-draft stable release and accepted source/manifest
-   identity. Use the existing public-byte verifier and release record; never
-   derive public claims from an unaccepted candidate or intended `VERSION` alone.
-2. Prepare concise highlights in `docs/releases/<version>.md`, including native
-   support, important limits and upgrade guidance. Do not rewrite immutable
-   assets or the machine-verifiable GitHub release body as marketing content.
-3. Find or create one version-specific website issue in `acoz-labs/acoz`; link
-   it from this release's record. Reuse its existing PR when retrying. The initial
-   contract is discovery [acoz#130](https://github.com/acoz-labs/acoz/issues/130),
-   implemented by [acoz#132](https://github.com/acoz-labs/acoz/issues/132).
-4. Follow the website's `docs/mandalore-releases.md` contract and update its
-   `src/data/mandalore-releases.ts` catalog. Review changelog, current version,
-   installation commands, directory release link and capability wording together.
-   Keep historical entries. Do not expand a tested setup-prompt claim merely
-   because the native integration is available.
+## Which page applies
 
-   Audit the whole current-product page and directory, not only the release
-   catalog. Record the evidence or unchanged rationale for each surface:
+Look at [#527](https://github.com/acoz-labs/mandalore/issues/527), which closes
+only when the new page is live and verified.
 
-   - Supported integrations and future harnesses: check the introduction,
-     support labels, walkthrough and directory description together.
-   - Setup-prompt evidence: retain test scope in release documentation, not an
-     asterisk or testing disclosure on the product page. Do not reintroduce the
-     removed Hyperdrive caveat or replace it with a universal testing/guarantee
-     claim. Native harness support alone is not setup-prompt acceptance.
-   - Prerequisites and setup routes: check each supported harness, its runtime
-     requirements, connection choice, guide link and fresh-session instructions.
-     Shared introductions and second-machine steps must not imply one harness
-     is the only supported option.
-   - Upgrade caveats: reconcile updater compatibility, active-session safety,
-     runtime versus bank migration, older-reader refusal and recovery limits.
-   - Capabilities and evidence: reconcile highlights with the accepted release,
-     including platform test boundaries and deferred features. Preserve dated
-     historical posts and release entries as history, not current support claims.
+- **Closed:** follow this page.
+- **Open** (or reopened after a rollback of the first deploy): the page is still
+  <https://acoz.dev/projects/mandalore/>. Update it through the acoz-labs/acoz
+  repository's own issue, review and deploy, as its `docs/mandalore-releases.md`
+  says, and verify the release there. That meets `product-page-live`.
 
-   Update regression assertions for these surfaces and inspect their rendered
-   context. A passing version/link check is not evidence that support prose is
-   current. Include the completed surface audit in the website delivery evidence.
+Do steps 1 to 3 below in both cases, or the first publish here is refused. The
+release report links the evidence for whichever page it used.
 
-## Deliver and record
+## Steps
 
-5. Follow website design/review/CI, fresh exact-stage acceptance and explicitly
-   authorized production promotion. Product-release authority does not waive
-   those gates. No new cross-repository token or automatic deployment is implied.
-6. Verify the production page at <https://acoz.dev/projects/mandalore/>: version,
-   changelog date/highlights, release links, copied download/install commands,
-   guide deep links and every support/setup/upgrade surface audited above.
-   Record the website commit,
-   accepted artifact, production release and verification evidence.
-7. Add the receipt below to the product release record and linked issue. Only
-   mark website closeout complete when the live page was actually verified.
+1. **In the release-preparation PR,** end the release's notes with its changelog
+   entries, undated:
 
-```text
-Product version / source / manifest:
-Website issue / PR:
-Website source / accepted artifact / production release:
-Live URL:
-Verified at / evidence:
-Status: pending | verified
-Next action / owner (if pending):
+   ```markdown
+   ## On the product page
+
+   - One line an entry, in plain text.
+   ```
+
+   Nothing may follow them. An undated release is never shown.
+2. **Publish the release and verify it**, as [delivery](delivery.md) describes.
+3. **In the record PR,** add the publication day in UTC under that heading, a
+   blank line on each side: `Published: YYYY-MM-DD`. Make any change to the page's
+   copy that the [audit](#audit-the-whole-page) calls for, and state the audit's
+   result in the PR. The PR says `Refs`, never `Closes`, as the release tool
+   refuses a closed issue. If it changes anything under `site/` it counts as code:
+   it needs an approval and a validation receipt.
+4. **After that PR merges,** publish from a clean checkout of main's tip:
+
+   ```sh
+   bin/product-page publish --worker mandalore-page --commit FULL_SHA --receipt NEW_FILE
+   ```
+
+5. **Finalize the release.** Record `product-page-live` with the receipt, then
+   finalize.
+
+If the page's copy changed, also run the [browser checks](#check-in-a-browser).
+
+**A 2.x release** follows the same steps, with its notes on main too. The criterion
+passes when its changelog entry is live, though it never becomes the current
+version. The release tool reads the criteria from the candidate's own commit, so
+the next 2.x preparation PR adds `product-page-live` to `.sdlc/config.json` on
+the `2.x` branch.
+
+## Audit the whole page
+
+Publishing deploys whatever copy is on main, so this comes before the record PR
+merges. State the evidence, or why nothing changes, for each item. The
+reviewer checks that.
+
+- **Every current support statement**, not only the changelog: the hero, How it
+  works, What it holds, It looks after itself, What it isn't, Fair warning, the
+  platform line, the five Get started steps, the setup prompt and its
+  tested-harness sentence, Already on 2.x?, and the page's description. Name only
+  harnesses the release's evidence shows were tested; elsewhere say "any MCP
+  client".
+- **Setup-prompt evidence:** its test scope stays in the release documentation.
+  Don't bring back the removed Hyperdrive caveat, or replace it with a universal
+  testing or guarantee claim. Native support for a harness isn't acceptance of
+  the setup prompt.
+- **Prerequisites and setup routes** for each supported harness: runtime,
+  connection choice, guide link and fresh-session instructions. Shared steps must
+  not imply that one harness is the only option.
+- **Upgrade caveats:** updater compatibility, active sessions, runtime against
+  data migration, older readers, withdrawal against erasure, and recovery limits.
+- **Capabilities and evidence,** with platform test limits and deferred features.
+  Keep dated history as history, and every past entry.
+- **What a release removed** is named only in the changelog. Keep the `#story`,
+  `#install`, `#hyperdrive`, `#step-by-step`, `#changelog` and `#from-2x` anchors:
+  other pages link to them. `bin/ci` checks both.
+
+## Commands
+
+`bin/product-page` with no arguments prints them all. Each command that changes
+Cloudflare names its Worker, accepts only this page's two Workers and one domain,
+and writes a receipt to a new file outside the checkout.
+
+| Command | What it does | Needs the credential |
+|---|---|---|
+| `build` | Writes the page to a new folder | no |
+| `verify` | Checks that the live page is this checkout's and shows every published release | no |
+| `preview` | Deploys to the preview Worker, which search engines are told to skip | yes |
+| `publish` | Deploys to production, then verifies | yes |
+| `rollback` | Puts an earlier version back on either Worker | yes |
+| `detach-domain` | Takes the address down | yes |
+
+[Deployment](deployment.md#product-page) says what the credential must allow. Bind
+it to the one command, never in a file or an argument.
+
+`publish` and `verify` compare the live files with the build byte for byte, ten
+rounds in a row over 90 seconds, then compare the page's releases with GitHub's.
+They fail if GitHub can't be read. `publish` can be run again at any time: it
+uploads nothing when the live page is already this build.
+
+Cloudflare adds its Web Analytics script to the page for browsers. The check
+allows that one tag, in its known form, and nothing else. If Cloudflare changes
+the form, the check fails until `site/live.go` allows the new one.
+
+## The first publish
+
+The first one also attaches the address, and waits up to 30 minutes for its
+certificate:
+
+```sh
+bin/product-page publish --worker mandalore-page --commit FULL_SHA \
+  --attach-domain mandalore.acoz.dev --receipt NEW_FILE
 ```
 
-## Failure and resumption
+If it stops while waiting, run the same command again. If Cloudflare refuses a
+step, it stops there and prints Cloudflare's error code: report the missing
+permission, and don't widen the credential to get past it. Then run the browser
+checks on the live address, post the receipt and close #527.
 
-If the site update is delayed or fails, report **product published; website
-update pending**, retaining its issue/PR and last verified version. A published
-artifact remains released; do not reopen its acceptance, rebuild it, force-push,
-or delete a release because editorial delivery is incomplete. Website rollback
-uses the site's existing operator workflow and restores pending closeout status
-if its current-release guidance becomes stale again.
+## Check in a browser
 
-Automatic PR creation is deferred. A future implementation needs separately
-reviewed identity, deduplication, retry, credential and permission boundaries.
-Do not present this manual checklist as deterministic cross-repository automation.
+`site/browser` holds the checks at five widths in Chromium. `bin/ci` doesn't run
+them, and they need no credential:
+
+```sh
+cd site/browser && npm ci && npx playwright install chromium
+node checks.mjs https://mandalore.acoz.dev SCREENSHOT_FOLDER
+node footer.mjs https://mandalore.acoz.dev
+```
+
+Each also takes a folder that `build` wrote. `node card.mjs` draws the share card
+again after an edit to its SVG. Safari, Firefox and screen readers aren't covered.
+
+## When it fails
+
+A published release stays published: don't rebuild, retag or delete it. Report
+**product published; product page pending**, and leave the release open until
+`publish` passes.
+
+- **Refused before uploading:** the message names what to fix. For a release with
+  no notes or no date here, that is a small PR.
+- **Deployed but not confirmed:** run `verify` again. If the page is wrong, roll
+  back or fix it forward.
+- **Roll back** from a checkout of the commit the earlier version was built from
+  (the receipt names both):
+  `bin/product-page rollback --worker mandalore-page --version ID --receipt NEW_FILE`.
+  Cloudflare keeps the 100 newest versions. Exit status 3 means the older page is
+  live and lacks a published release, which is then unfinished again.
+- **Undo the first publish** with
+  `bin/product-page detach-domain --worker mandalore-page --domain mandalore.acoz.dev --receipt NEW_FILE`,
+  and reopen #527. Once the old address redirects here, undo that redirect first,
+  or readers are left with nothing.

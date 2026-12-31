@@ -168,12 +168,14 @@ It prints the live current version, the most recently published release, and the
 read, it fails: it never passes on the first two checks alone. So an old checkout beside an old live page fails, since the
 new release's entry is missing, and the message says that release isn't finished.
 
-It retries for 5 minutes and needs three good rounds in a row. Otherwise it exits non-zero, and `publish` also prints
+It retries for 5 minutes and needs ten good rounds in a row, which span 90 seconds. Each round asks for the page 20 more
+times, on new connections: the preview showed that Cloudflare gives some requests the version before for about a minute after a
+deploy. Otherwise it exits non-zero, and `publish` also prints
 the previous version ID with the rollback command. It doesn't roll back by itself.
 
 **After a rollback to an older release,** the first two checks can pass while the third can't. `rollback` then says the older page is
 live and names each release that is unfinished again. It exits with a status of its own, neither success nor
-failure to roll back.
+failure to roll back. If GitHub can't be read, it says it couldn't check, and fails.
 
 **The preview** gets checks 1, 2 and 4 only, as it can show a branch that isn't published. Neither `preview` nor a
 rollback of the preview Worker reads GitHub.
@@ -195,7 +197,8 @@ receipt records the tag as found.
 
 **A rerun with nothing new** finds the live page already equal to the build, uploads nothing,
 verifies, and exits 0. A run interrupted after the deploy ends the same way. One interrupted before
-it uploads again, which is harmless. Just before switching, it checks that the active version is
+it uploads again, which is harmless. If the first go-live was cut off while the address had no certificate, a rerun
+uploads nothing and waits up to 30 minutes again. Just before switching, it checks that the active version is
 still the one it started from, and refuses if someone else deployed.
 
 **The credential** is read from the environment only. The program talks to `api.cloudflare.com`,
@@ -283,7 +286,7 @@ For the same reason, a main candidate cut before this PR merges isn't asked for 
 
 New:
 
-- `site/`: `go.mod`, the program and its tests, the page and 404 templates, stylesheet, copy script, font
+- `site/`: `go.mod`, the program and its tests, the page and 404 templates, stylesheet, font
   with its licence, share card (SVG and PNG), favicon and touch icon.
 - `site/browser/`: the browser checks and the share-card generator, ported from the acoz repository.
   They need Playwright, pinned in a `package.json` of their own. `bin/ci` doesn't run them, and they never
@@ -347,12 +350,12 @@ Not changed:
 
 ## Proof
 
-**Same page.** A script in this folder compares the preview with
+**Same page.** `site/browser/compare.mjs` compares the preview with
 <https://acoz.dev/projects/mandalore/> and fails on any difference not in the list above:
 
 - every element, attribute and text node, in order, with Cloudflare's analytics script on today's page as the one
   extra element allowed. The preview's address is outside the zone, so it won't have it;
-- full-page screenshots at 390 and 1440 pixels wide, pixel by pixel, with any difference allowed only in the footer;
+- every pixel at 320, 390, 768 and 1440 pixels wide, with any difference allowed only in the footer;
 - the share card's pixels, with differences allowed only in the changed line;
 - response headers. One expected difference: the new page's HTML has an `ETag`.
 

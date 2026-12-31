@@ -42,7 +42,7 @@ Document any required deviation in `docs/development.md`.
 - `bin/sdlc check`. Healthy: exits 0 and prints
   `{"version": "<version>", "conforms": true}`.
 - `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...` needs no install and
-  runs in every 2.x review. Main has no reachable standard-library
+  runs in every 2.x review. Run it inside `site/` too, which is a module of its own. Main has no reachable standard-library
   advisories, so any reachable finding on a PR is new and blocks.
   `x/crypto` is a direct dependency on main (SSH, for SFTP backup): take
   tagged releases, not pseudo-versions.
@@ -111,6 +111,9 @@ Document any required deviation in `docs/development.md`.
   latency check with the real model (`MANDALORE_GATE_TIMING=1` and
   `MANDALORE_EMBEDDER_BINARY`, `_MODEL`, `_SHA256`); run it alone on an idle
   machine, never in `bin/ci`.
+- `bin/product-page` builds, publishes and checks the product page (`site/`), the
+  last step of a release ([closeout](product-page-closeout.md)). `bin/ci` runs its
+  tests in a step of their own; `./...` at the root doesn't reach them.
 - Use `git grep -P` for word-boundary sweeps: `git grep -E` has no `\b` and
   silently misses matches.
 - List ignored or untracked files with the pathspec `':!.mandalore'`, which
@@ -128,6 +131,8 @@ Document any required deviation in `docs/development.md`.
   itself in `v2.*` and never mark it latest (finalize refuses while latest is
   off `main`), and the 2.x install path is undecided (mandalore#229). `2.x`
   has no branch protection yet. Main releases no further `2.*` version.
+  The next 2.x preparation PR adds `product-page-live` to `release_criteria` in
+  `2.x`'s own `.sdlc/config.json`, as the release tool reads the candidate's (#527).
 - The publisher needs `RELEASE_POLICY_READ_TOKEN` (`docs/deployment.md`).
   Without it, it refuses before any write: check that no draft or tag
   exists, then rerun with the token.
@@ -1049,6 +1054,20 @@ Document any required deviation in `docs/development.md`.
   packed once two objects were in `.git/objects/17`, so by the random IDs only
   some runs did; 2.56.1 didn't at the same size. Reproduce a Git flake with
   the Git version the failed receipt names (#480).
+
+- For about a minute after a deployment Cloudflare still answers some requests with
+  the Worker's version before it: 1 in 10, then 3 in 60, half a minute after a check
+  of three rounds on one kept connection had passed. The page's check opens a new
+  connection for each request, asks for the page 20 times a round, and needs 90 s of
+  good rounds (#527).
+- Cloudflare adds its analytics script to this zone's pages, and its own text to
+  `robots.txt`, only for some requests: `curl` gets the page as uploaded and a browser
+  doesn't. Compare a live page as both (#527).
+- `html/template` drops HTML comments, so a marker for a trial deploy goes in an
+  attribute. Check that it is in the built page first: a rollback rehearsal between two
+  equal builds switches nothing and still passes (#527).
+- A full-page Chromium screenshot goes blank past about 16,000 px, so two long pages
+  compare as equal there. Compare in tiles, with a difference that must show (#527).
 
 ## Current delivery
 
