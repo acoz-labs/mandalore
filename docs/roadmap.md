@@ -64,8 +64,8 @@ setup/recovery, correction and visibility, native-memory coexistence and honest
 offline/cancelled delivery. Claude can still
 question rapid external revisions; transport does not guarantee semantic agreement.
 The 1.x integration guide is in Git history; 2.0 replaced it with a Claude plugin, and 3.0 with the Creed.
-The [website update](https://github.com/acoz-labs/acoz/issues/151) is a separate
-pending delivery.
+The [website update](https://github.com/acoz-labs/acoz/issues/151) was delivered
+separately.
 
 Native handoff tests showed that model-requested synchronization could miss
 updates. 1.3 answered with bounded transport in #14; 2.0 removes the need with

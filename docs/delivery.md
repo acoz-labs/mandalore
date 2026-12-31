@@ -74,9 +74,8 @@ authorize new self-acceptance. Do not rotate unrelated service credentials.
   for data/schema changes. Never retarget an existing release.
 - `product-page-live`: after the record PR merges, run `bin/product-page publish`
   and record its receipt. The live page must show this release, or its changelog
-  entry for a 2.x one. Until [#527](https://github.com/acoz-labs/mandalore/issues/527)
-  closes, the page is acoz.dev's and is updated there.
-  [Product-page closeout](product-page-closeout.md) has the steps for both.
+  entry for a 2.x one. [Product-page closeout](product-page-closeout.md) has the
+  steps, and what to do while the page is down.
 
 If the publisher needs a narrowly scoped policy-read credential, resolve that
 access explicitly; do not silently skip the provider policy check.
