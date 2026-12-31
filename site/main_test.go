@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -38,6 +39,8 @@ type world struct {
 	runs    int
 	waits   int // Between rounds of the live check.
 	onWait  func()
+	clock   time.Time
+	slow    time.Duration    // How long each round of checks takes.
 	onHTTP  http.HandlerFunc // Answers http instead of the redirect.
 
 	previewHost  string
@@ -74,9 +77,11 @@ func newWorld(t *testing.T) *world {
 		previewAt:  func(context.Context, *cloudflare) (string, error) { return preview.URL, nil },
 		mainTip:    func(context.Context) (string, error) { return w.head(), nil },
 		waitLive:   100 * time.Second, waitFirst: 400 * time.Second,
-		sleep: func(ctx context.Context, _ time.Duration) error {
+		now: func() time.Time { w.clock = w.clock.Add(w.slow); return w.clock },
+		sleep: func(ctx context.Context, d time.Duration) error {
 			w.f.mu.Lock() // The fake site reads these too.
 			defer w.f.mu.Unlock()
+			w.clock = w.clock.Add(d)
 			w.waits++
 			if w.onWait != nil {
 				w.onWait()
@@ -184,14 +189,14 @@ func TestPublishFromNothingThenAgain(t *testing.T) {
 		t.Fatalf("it changed %v first", w.f.changes)
 	}
 	r := w.firstPublish()
-	if r.State != "done" || !r.Deployed || r.Shows != "1.1.0" || r.LatestPublished != "1.1.0" || r.Version == "" || r.PreviousVersion != "" || r.Commit != w.head() || r.AnalyticsScript == "" {
+	if r.State != "done" || r.Deployed != deployedYes || r.Shows != "1.1.0" || r.LatestPublished != "1.1.0" || r.Version == "" || r.PreviousVersion != "" || r.Commit != w.head() || r.AnalyticsScript == "" {
 		t.Errorf("receipt %+v", r)
 	}
 	if _, err := w.do("verify"); err != nil {
 		t.Errorf("verify: %v", err)
 	}
 	before := len(w.f.changes)
-	if r, err := w.do(w.publishArgs()...); err != nil || r.Deployed || len(w.f.changes) != before {
+	if r, err := w.do(w.publishArgs()...); err != nil || r.Deployed != deployedNo || len(w.f.changes) != before {
 		t.Errorf("a repeat changed something: %v %v", err, w.f.changes[before:])
 	}
 	w.write("docs/releases/1.2.0.md", section("2026-01-03", "Three."))
@@ -266,12 +271,13 @@ func TestPublishRefusesBeforeAnyChange(t *testing.T) {
 func TestAFailedPublishSaysWhatIsLive(t *testing.T) {
 	w := newWorld(t)
 	first := w.firstPublish()
+	liveFrom := w.head()
 	w.write("docs/releases/1.1.0.md", section("2026-01-02", "Two, reworded."))
 	w.commit()
 	w.f.refuse = "POST scripts/" + productionWorker + "/deployments"
 	r, err := w.do(w.publishArgs()...)
 	wantError(t, "refused deployment", err, "10000")
-	if r.Deployed || r.State != "failed" || w.f.active[productionWorker] != first.Version {
+	if r.Deployed != deployedNo || r.State != "failed" || w.f.active[productionWorker] != first.Version {
 		t.Errorf("after a refused deployment: %+v", r)
 	}
 	w.f.refuse = ""
@@ -282,8 +288,8 @@ func TestAFailedPublishSaysWhatIsLive(t *testing.T) {
 		return r.URL.Path == "/"
 	}
 	r, err = w.do(w.publishArgs()...)
-	wantError(t, "wrong live page", err, "isn't finished", "rollback --worker "+productionWorker+" --version "+first.Version)
-	if !r.Deployed || r.PreviousVersion != first.Version {
+	wantError(t, "wrong live page", err, "isn't finished", "from a checkout of commit "+liveFrom, "rollback --worker "+productionWorker+" --version "+first.Version)
+	if r.Deployed != deployedYes || r.PreviousVersion != first.Version {
 		t.Errorf("after a wrong page: %+v", r)
 	}
 }
@@ -462,7 +468,7 @@ func TestAFirstPublishCutOffBeforeItsCertificate(t *testing.T) {
 	w.waits = 0
 	w.onWait = func() { ready = time.Duration(w.waits)*roundEvery > w.waitLive+50*time.Second }
 	r, err := w.do(w.publishArgs()...)
-	if err != nil || r.Deployed || r.Version == "" || len(w.f.changes) != before {
+	if err != nil || r.Deployed != deployedNo || r.Version == "" || len(w.f.changes) != before {
 		t.Errorf("rerun: %v, %+v, changes %v", err, r, w.f.changes[before:])
 	}
 	// Once it has answered, a wrong page gets only the usual wait.
@@ -470,6 +476,116 @@ func TestAFirstPublishCutOffBeforeItsCertificate(t *testing.T) {
 	w.serveInstead("/", 200, func([]byte) []byte { return []byte("another page") })
 	_, err = w.do(w.publishArgs()...)
 	wantError(t, "a wrong page", err, "isn't this build after "+w.waitLive.String())
+	w.f.onServe = func(http.ResponseWriter, *http.Request) bool { panic(http.ErrAbortHandler) }
+	_, err = w.do(w.publishArgs()...)
+	wantError(t, "an address that never answers", err, "take it down", "detach-domain")
+}
+
+// A run can lose Cloudflare's answer after the version took over.
+func TestALostDeploymentAnswer(t *testing.T) {
+	w := newWorld(t)
+	first := w.firstPublish()
+	old := w.head()
+	w.write("docs/releases/1.1.0.md", section("2026-01-02", "Two, reworded."))
+	w.commit()
+	way := "from a checkout of commit " + old + ": bin/product-page rollback --worker " + productionWorker + " --version " + first.Version
+	run := func(ctx context.Context, args ...string) (receipt, error) {
+		file := filepath.Join(t.TempDir(), "receipt.json")
+		err := w.run(ctx, append(args, "--receipt", file))
+		var r receipt
+		raw, _ := os.ReadFile(file)
+		if err := json.Unmarshal(raw, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.f.onDone = func(string) { cancel(); time.Sleep(50 * time.Millisecond) }
+	r, err := run(ctx, w.publishArgs()...)
+	wantError(t, "stopped as it deployed", err, "is deployed", way)
+	if r.Deployed != deployedYes || r.State != "failed" || r.PreviousVersion != first.Version {
+		t.Errorf("stopped as it deployed: %+v", r)
+	}
+	again, cancelAgain := context.WithCancel(context.Background())
+	defer cancelAgain()
+	w.f.onDone = func(string) { cancelAgain(); time.Sleep(50 * time.Millisecond) }
+	w.sh("checkout", "-q", old)
+	r, err = run(again, "rollback", "--worker", productionWorker, "--version", first.Version)
+	wantError(t, "a rollback stopped as it deployed", err, "is deployed")
+	if r.Deployed != deployedYes {
+		t.Errorf("a rollback stopped as it deployed: %+v", r)
+	}
+	// Neither the answer nor the state after it can be read.
+	w.sh("checkout", "-q", "main")
+	w.f.onDone = func(string) { w.f.gone = true; panic(http.ErrAbortHandler) }
+	r, err = run(context.Background(), w.publishArgs()...)
+	wantError(t, "Cloudflare gone", err, "may be deployed", way)
+	if r.Deployed != deployedUnknown {
+		t.Errorf("Cloudflare gone: %+v", r)
+	}
+}
+
+// The limits are of time passed, not of the pauses between rounds.
+func TestSlowRoundsCount(t *testing.T) {
+	w := newWorld(t)
+	w.firstPublish()
+	w.serveInstead("/", 200, func([]byte) []byte { return []byte("another page") })
+	w.waits, w.slow = 0, time.Minute
+	_, err := w.do("verify")
+	wantError(t, "slow and wrong", err, "isn't this build after")
+	if w.waits > 2 {
+		t.Errorf("it went on for %d rounds", w.waits)
+	}
+}
+
+// Stopping the script stops the program and waits for it.
+func TestTheScriptPassesASignalOn(t *testing.T) {
+	root := t.TempDir()
+	script, err := os.ReadFile("../bin/product-page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := `package main
+import ("os"; "os/signal"; "syscall"; "time")
+func main() {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, syscall.SIGTERM)
+	os.WriteFile(os.Args[1], nil, 0o600)
+	select {
+	case <-c:
+		time.Sleep(300 * time.Millisecond)
+		os.WriteFile(os.Args[2], nil, 0o600)
+		os.Exit(7)
+	case <-time.After(20 * time.Second):
+	}
+}`
+	os.Mkdir(filepath.Join(root, "bin"), 0o755)
+	os.Mkdir(filepath.Join(root, "site"), 0o755)
+	if err := errors.Join(os.WriteFile(filepath.Join(root, "bin/product-page"), script, 0o755),
+		os.WriteFile(filepath.Join(root, "site/go.mod"), []byte("module standin\n\ngo 1.26.0\n"), 0o644),
+		os.WriteFile(filepath.Join(root, "site/main.go"), []byte(program), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	ready, stopped := filepath.Join(root, "ready"), filepath.Join(root, "stopped")
+	c := exec.Command(filepath.Join(root, "bin/product-page"), ready, stopped)
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Since(start) > time.Minute {
+			c.Process.Kill()
+			t.Fatal("the program didn't start")
+		}
+	}
+	c.Process.Signal(syscall.SIGTERM)
+	c.Wait()
+	if _, err := os.Stat(stopped); err != nil || c.ProcessState.ExitCode() != 7 {
+		t.Errorf("exit %d before the program stopped (%v)", c.ProcessState.ExitCode(), err)
+	}
 }
 
 func TestRollback(t *testing.T) {

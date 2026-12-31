@@ -201,6 +201,9 @@ it uploads again, which is harmless. If the first go-live was cut off while the 
 uploads nothing and waits up to 30 minutes again. Just before switching, it checks that the active version is
 still the one it started from, and refuses if someone else deployed.
 
+**A run that is stopped**, or that loses Cloudflare's answer, reads the active version again. Its receipt says whether the new
+version took over: yes, no or unknown. Stopping `bin/product-page` stops the program too.
+
 **The credential** is read from the environment only. The program talks to `api.cloudflare.com`,
 `api.github.com` and the page's own address, and sends the token to the first alone. Errors carry
 Cloudflare's code and message, never a header, the token, the account ID or an upload token.

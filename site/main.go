@@ -68,6 +68,7 @@ type program struct {
 	previewAt     func(context.Context, *cloudflare) (string, error)
 	mainTip       func(context.Context) (string, error)
 	sleep         func(context.Context, time.Duration) error
+	now           func() time.Time
 	waitLive      time.Duration
 	waitFirst     time.Duration
 }
@@ -87,7 +88,7 @@ type receipt struct {
 	LatestPublished string            `json:"latest_published,omitempty"`
 	PreviousVersion string            `json:"previous_version,omitempty"`
 	Version         string            `json:"version,omitempty"`
-	Deployed        bool              `json:"deployed"`
+	Deployed        string            `json:"deployed"` // no, yes or unknown
 	Warnings        []string          `json:"warnings,omitempty"`
 	Unfinished      []string          `json:"unfinished,omitempty"`
 	AnalyticsScript string            `json:"analytics_script,omitempty"`
@@ -116,7 +117,7 @@ func main() {
 		production: target{https: address, http: "http://" + domain},
 		previewAt:  func(ctx context.Context, c *cloudflare) (string, error) { return c.previewAddress(ctx) },
 		mainTip:    mainTip,
-		waitLive:   waitForLive, waitFirst: waitForFirst,
+		waitLive:   waitForLive, waitFirst: waitForFirst, now: time.Now,
 		sleep: func(ctx context.Context, d time.Duration) error {
 			select {
 			case <-ctx.Done():
@@ -209,7 +210,7 @@ func (p *program) run(ctx context.Context, args []string) (err error) {
 	if p.root == "" {
 		return errors.New("run this as bin/product-page")
 	}
-	r := &receipt{Command: command, State: "started", StartedAt: time.Now().UTC().Format(time.RFC3339), Worker: o.worker}
+	r := &receipt{Command: command, State: "started", Deployed: deployedNo, StartedAt: time.Now().UTC().Format(time.RFC3339), Worker: o.worker}
 	if o.receipt == "" && changes {
 		return fmt.Errorf("%w: --receipt is required", errUsage)
 	}
@@ -336,12 +337,13 @@ func (p *program) connect(worker string) (*cloudflare, error) {
 // settle checks the live address until it is right goodRounds times in a row. With
 // first, it waits longer for as long as the address gives no answer at all.
 func (p *program) settle(ctx context.Context, at target, s site, first bool) (script string, err error) {
-	live, good, limit := newLiveClient(), 0, p.waitLive
+	live, good, limit, start := newLiveClient(), 0, p.waitLive, p.now()
 	if first {
 		limit = p.waitFirst
 	}
-	for waited := time.Duration(0); ; waited += roundEvery {
+	for {
 		script, err = live.checkLive(ctx, at, s)
+		waited := p.now().Sub(start)
 		if err == nil {
 			good++
 		} else {
@@ -362,7 +364,7 @@ func (p *program) settle(ctx context.Context, at target, s site, first bool) (sc
 				// The preview's address holds the account's name.
 				text = strings.ReplaceAll(text, strings.TrimPrefix(strings.TrimPrefix(at.https, "https://"), "http://"), "PREVIEW")
 			}
-			return "", fmt.Errorf("the live page isn't this build after %s:\n%s", waited, text)
+			return "", fmt.Errorf("the live page isn't this build after %s:\n%s", waited.Round(time.Second), text)
 		}
 		if err := p.sleep(ctx, roundEvery); err != nil {
 			return "", err
@@ -428,8 +430,9 @@ func (p *program) confirm(ctx context.Context, s site, r *receipt, first bool) e
 	return nil
 }
 
-// put uploads a build and deploys it to the client's Worker.
-func (p *program) put(ctx context.Context, c *cloudflare, s site, r *receipt) error {
+// put uploads a build and deploys it to the client's Worker. back says how to
+// undo that.
+func (p *program) put(ctx context.Context, c *cloudflare, s site, r *receipt, back string) error {
 	version, err := c.upload(ctx, s, r.Commit)
 	if err != nil {
 		return err
@@ -438,12 +441,38 @@ func (p *program) put(ctx context.Context, c *cloudflare, s site, r *receipt) er
 	if err := errors.Join(r.save(), ctx.Err()); err != nil {
 		return err
 	}
-	if err := c.deploy(ctx, version, r.PreviousVersion, "Mandalore page "+s.releases[0].Version+" from "+r.Commit); err != nil {
+	if err := p.switchTo(ctx, c, r, "Mandalore page "+s.releases[0].Version+" from "+r.Commit, back); err != nil {
 		return err
 	}
-	r.Deployed = true
 	p.say("Deployed version %s to %s. The version before it: %s.", version, c.guard.worker, orNone(r.PreviousVersion))
-	return r.save()
+	return nil
+}
+
+// switchTo deploys the receipt's version and records whether it took over.
+func (p *program) switchTo(ctx context.Context, c *cloudflare, r *receipt, message, back string) error {
+	var err error
+	r.Deployed, err = c.deploy(ctx, r.Version, r.PreviousVersion, message)
+	switch {
+	case err == nil:
+		return r.save()
+	case r.Deployed == deployedNo:
+		return err
+	case r.Deployed == deployedYes:
+		return fmt.Errorf("version %s is deployed, though the run stopped there: %w\nRun the same command again to check it, or %s", r.Version, err, back)
+	}
+	return fmt.Errorf("version %s may be deployed or may still be: %w\nRun the same command again to settle it, or %s", r.Version, err, back)
+}
+
+// goBack is the advice for undoing a deployment: first when there was no
+// working page before it. from is the commit the version before was built from.
+func goBack(first bool, r *receipt, from string) string {
+	switch {
+	case first && r.Worker == productionWorker:
+		return "if the address has never worked, take it down: bin/product-page detach-domain --worker " + productionWorker + " --domain " + domain + " --receipt FILE"
+	case r.PreviousVersion == "" || from == r.Commit:
+		return "see an earlier receipt for a version to go back to"
+	}
+	return "go back, from a checkout of commit " + from + ": bin/product-page rollback --worker " + r.Worker + " --version " + r.PreviousVersion + " --receipt FILE"
 }
 
 func orNone(version string) string {
@@ -467,7 +496,7 @@ func (p *program) preview(ctx context.Context, o options, r *receipt) error {
 	if err != nil {
 		return err
 	}
-	if _, err := c.ensureWorker(ctx); err != nil {
+	if err := c.ensureWorker(ctx); err != nil {
 		return err
 	}
 	if r.PreviousVersion, err = c.active(ctx); err != nil {
@@ -485,7 +514,13 @@ func (p *program) preview(ctx context.Context, o options, r *receipt) error {
 			return err
 		}
 	}
-	if err := p.put(ctx, c, s, r); err != nil {
+	from := ""
+	if r.PreviousVersion != "" {
+		if from, err = c.commitOf(ctx, r.PreviousVersion); err != nil {
+			return err
+		}
+	}
+	if err := p.put(ctx, c, s, r, goBack(false, r, from)); err != nil {
 		return err
 	}
 	if _, err := p.settle(ctx, at, s, false); err != nil {
@@ -535,15 +570,19 @@ func (p *program) publish(ctx context.Context, o options, r *receipt) error {
 	if ours == nil && zoneID == "" {
 		return fmt.Errorf("cannot find the %s zone among the account's Worker domains", zone)
 	}
-	if _, err := c.ensureWorker(ctx); err != nil {
+	if err := c.ensureWorker(ctx); err != nil {
 		return err
 	}
 	if r.PreviousVersion, err = c.active(ctx); err != nil {
 		return err
 	}
-	if err := p.warnOfEarlyCopy(ctx, c, s, r); err != nil {
-		return err
+	from := ""
+	if r.PreviousVersion != "" {
+		if from, err = c.commitOf(ctx, r.PreviousVersion); err != nil {
+			return err
+		}
 	}
+	p.warnOfEarlyCopy(ctx, from, s, r)
 	if ours != nil && r.PreviousVersion != "" {
 		if _, err := newLiveClient().checkLive(ctx, p.production, s); err == nil {
 			p.say("Nothing to publish: the live page is already this build.")
@@ -552,18 +591,12 @@ func (p *program) publish(ctx context.Context, o options, r *receipt) error {
 	}
 	// A first publish cut off while the certificate was pending: this commit is
 	// deployed already, and there is only the address to wait for.
-	pending := false
-	if ours != nil && r.PreviousVersion != "" && !newLiveClient().answers(ctx, p.production) {
-		from, err := c.commitOf(ctx, r.PreviousVersion)
-		if err != nil {
-			return err
-		}
-		pending = from == head
-	}
+	pending := ours != nil && r.PreviousVersion != "" && from == head && !newLiveClient().answers(ctx, p.production)
+	back := goBack(ours == nil || pending, r, from)
 	if pending {
 		r.Version = r.PreviousVersion
 		p.say("Nothing to upload: version %s, from this commit, is deployed already. Waiting for the address to answer.", r.Version)
-	} else if err := p.put(ctx, c, s, r); err != nil {
+	} else if err := p.put(ctx, c, s, r, back); err != nil {
 		return err
 	}
 	if ours == nil {
@@ -571,12 +604,12 @@ func (p *program) publish(ctx context.Context, o options, r *receipt) error {
 			return err
 		}
 		p.say("Attached %s. Waiting up to %s for its certificate.", domain, p.waitFirst)
+		// Asked too soon, a resolver can remember for long that the name doesn't exist.
+		if err := p.sleep(ctx, time.Minute); err != nil {
+			return err
+		}
 	}
 	if err := p.confirm(ctx, s, r, true); err != nil {
-		back := "to take the address down: bin/product-page detach-domain --worker " + productionWorker + " --domain " + domain + " --receipt FILE"
-		if r.PreviousVersion != "" && !pending {
-			back = "to go back, from a checkout of the commit that version was built from: bin/product-page rollback --worker " + productionWorker + " --version " + r.PreviousVersion + " --receipt FILE"
-		}
 		return fmt.Errorf("deployed, but not confirmed, so the release isn't finished: %w\nRun bin/product-page verify to check again, or %s", err, back)
 	}
 	return nil
@@ -585,17 +618,13 @@ func (p *program) publish(ctx context.Context, o options, r *receipt) error {
 // warnOfEarlyCopy says when page copy may describe a release that isn't out:
 // a newer release's notes are on main, undated, and the copy changed since
 // the commit that is live.
-func (p *program) warnOfEarlyCopy(ctx context.Context, c *cloudflare, s site, r *receipt) error {
+func (p *program) warnOfEarlyCopy(ctx context.Context, live string, s site, r *receipt) {
 	waiting := slices.DeleteFunc(slices.Clone(s.undated), func(version string) bool {
 		parts, _ := versionParts(version)
 		return newestFirst(parts, s.releases[0].parts) >= 0
 	})
 	if len(waiting) == 0 || r.PreviousVersion == "" {
-		return nil
-	}
-	live, err := c.commitOf(ctx, r.PreviousVersion)
-	if err != nil {
-		return err
+		return
 	}
 	warning := ""
 	if !fullSHA.MatchString(live) {
@@ -610,7 +639,6 @@ func (p *program) warnOfEarlyCopy(ctx context.Context, c *cloudflare, s site, r 
 		r.Warnings = append(r.Warnings, warning)
 		p.say("Warning: %s", warning)
 	}
-	return nil
 }
 
 func (p *program) rollback(ctx context.Context, o options, r *receipt) error {
@@ -651,16 +679,13 @@ func (p *program) rollback(ctx context.Context, o options, r *receipt) error {
 		return err
 	}
 	if r.PreviousVersion != o.version {
-		if err := c.deploy(ctx, o.version, r.PreviousVersion, "Rollback to "+o.version+", built from "+commit); err != nil {
-			return err
-		}
-		r.Deployed = true
-		if err := r.save(); err != nil {
+		back := "see an earlier receipt for the version to return to"
+		if err := p.switchTo(ctx, c, r, "Rollback to "+o.version+", built from "+commit, back); err != nil {
 			return err
 		}
 	}
 	if r.AnalyticsScript, err = p.settle(ctx, at, s, false); err != nil {
-		return err
+		return fmt.Errorf("version %s is deployed, but not confirmed: %w", o.version, err)
 	}
 	p.say("%s serves version %s again, showing Mandalore %s.", at.https, o.version, s.releases[0].Version)
 	if at.preview {

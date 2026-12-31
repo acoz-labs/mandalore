@@ -151,12 +151,18 @@ A published release stays published: don't rebuild, retag or delete it. Report
 - **Refused before uploading:** the message names what to fix. For a release with
   no notes or no date here, that is a small PR.
 - **Deployed but not confirmed:** run `verify` again. If the page is wrong, roll
-  back or fix it forward.
-- **Roll back** from a checkout of the commit the earlier version was built from
-  (the receipt names both):
+  back or fix it forward. The message gives the rollback command and the commit to
+  check out.
+- **Stopped, or Cloudflare's answer was lost:** the receipt's `deployed` says `yes`,
+  `no` or `unknown`. Run the same command again to settle it, and keep the first
+  receipt: only that one names the version before.
+- **Roll back** from a checkout of the commit the earlier version was built from.
+  `rollback` names that commit if another is checked out:
   `bin/product-page rollback --worker mandalore-page --version ID --receipt NEW_FILE`.
   Cloudflare keeps the 100 newest versions. Exit status 3 means the older page is
-  live and lacks a published release, which is then unfinished again.
+  live and lacks a published release, which is then unfinished again. The older
+  checkout also checks with its own older rules. If it reports only Cloudflare's
+  analytics script and main allows that form, the page is right: say so in the record.
 - **Undo the first publish** with
   `bin/product-page detach-domain --worker mandalore-page --domain mandalore.acoz.dev --receipt NEW_FILE`,
   and reopen #527. Once the old address redirects here, undo that redirect first,

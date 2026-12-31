@@ -86,7 +86,7 @@ func (g *guard) check(r *http.Request) error {
 	if !accountID.MatchString(g.account) {
 		return refuse("the account ID isn't valid")
 	}
-	if r.URL.Scheme != g.api.Scheme || r.URL.Host != g.api.Host || (r.Host != "" && r.Host != g.api.Host) || r.URL.User != nil {
+	if r.URL.Scheme != g.api.Scheme || r.URL.Host != g.api.Host || (r.Host != "" && r.Host != g.api.Host) || r.URL.User != nil || r.URL.Opaque != "" {
 		return refuse("not Cloudflare's API")
 	}
 	workers := g.api.Path + "/accounts/" + g.account + "/workers/"
@@ -330,7 +330,7 @@ func notFound(err error) bool {
 
 // ensureWorker creates the Worker when it doesn't exist, with its public
 // addresses set from the start, and refuses one whose addresses changed.
-func (c *cloudflare) ensureWorker(ctx context.Context) (created bool, err error) {
+func (c *cloudflare) ensureWorker(ctx context.Context) error {
 	name, public := c.guard.worker, c.guard.worker == previewWorker
 	var found struct {
 		Name      string
@@ -339,18 +339,18 @@ func (c *cloudflare) ensureWorker(ctx context.Context) (created bool, err error)
 			PreviewsEnabled bool `json:"previews_enabled"`
 		}
 	}
-	err = c.call(ctx, "read the Worker "+name, http.MethodGet, "workers/"+name, nil, &found)
+	err := c.call(ctx, "read the Worker "+name, http.MethodGet, "workers/"+name, nil, &found)
 	if notFound(err) {
 		body := map[string]any{"name": name, "subdomain": map[string]any{"enabled": public, "previews_enabled": false}}
-		return true, c.call(ctx, "create the Worker "+name, http.MethodPost, "workers", body, nil)
+		return c.call(ctx, "create the Worker "+name, http.MethodPost, "workers", body, nil)
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if found.Name != name || found.Subdomain.Enabled != public || found.Subdomain.PreviewsEnabled {
-		return false, fmt.Errorf("the Worker %s exists, but its workers.dev or preview address settings aren't the planned ones", name)
+		return fmt.Errorf("the Worker %s exists, but its workers.dev or preview address settings aren't the planned ones", name)
 	}
-	return false, nil
+	return nil
 }
 
 // upload sends the files and creates a version. The version serves nothing
@@ -481,21 +481,43 @@ func (c *cloudflare) commitOf(ctx context.Context, version string) (string, erro
 	return answer.Annotations["workers/tag"], nil
 }
 
+// Whether a run's version took over, as far as it could tell.
+const (
+	deployedNo      = "no"
+	deployedYes     = "yes"
+	deployedUnknown = "unknown"
+)
+
 // deploy sends every request to a version, unless another deployment was made
-// since from was read.
-func (c *cloudflare) deploy(ctx context.Context, version, from, message string) error {
+// since from was read. With an error it still says whether the version took
+// over: an answer can be lost, or the run stopped, after Cloudflare acted.
+func (c *cloudflare) deploy(ctx context.Context, version, from, message string) (deployed string, err error) {
 	now, err := c.active(ctx)
 	if err != nil {
-		return err
+		return deployedNo, err
 	}
 	if now != from {
-		return fmt.Errorf("someone else deployed meanwhile: the active version is %q, not %q; nothing was switched", now, from)
+		return deployedNo, fmt.Errorf("someone else deployed meanwhile: the active version is %q, not %q; nothing was switched", now, from)
 	}
-	return c.call(ctx, "deploy the version", http.MethodPost, "scripts/"+c.guard.worker+"/deployments", map[string]any{
+	err = c.call(ctx, "deploy the version", http.MethodPost, "scripts/"+c.guard.worker+"/deployments", map[string]any{
 		"strategy":    "percentage",
 		"versions":    []any{map[string]any{"version_id": version, "percentage": 100}},
 		"annotations": map[string]any{"workers/message": message},
 	}, nil)
+	var refused *apiError
+	switch {
+	case err == nil:
+		return deployedYes, nil
+	case errors.As(err, &refused) && refused.Status/100 == 4:
+		return deployedNo, err
+	}
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if now, readErr := c.active(after); readErr == nil && now == version {
+		return deployedYes, err
+	}
+	// The old version still being active proves nothing: the request may land yet.
+	return deployedUnknown, err
 }
 
 type attached struct {

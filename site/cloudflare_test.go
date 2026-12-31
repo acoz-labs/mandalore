@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -50,6 +51,8 @@ type fakeCloudflare struct {
 	changes []string            // Every request that isn't a GET.
 	refuse  string              // "METHOD path-suffix" answered with 403.
 	onServe func(http.ResponseWriter, *http.Request) bool
+	gone    bool              // Answers nothing more.
+	onDone  func(call string) // After a change, before its answer.
 }
 
 func newFakeCloudflare(t *testing.T) *fakeCloudflare {
@@ -73,6 +76,9 @@ func (f *fakeCloudflare) client(worker string) *cloudflare {
 func (f *fakeCloudflare) serveAPI(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.gone {
+		panic(http.ErrAbortHandler)
+	}
 	call := strings.TrimPrefix(r.URL.Path, "/v4/accounts/"+testAccount+"/workers/")
 	answer := func(status int, result any, codes ...int) {
 		errs := []any{}
@@ -187,6 +193,9 @@ func (f *fakeCloudflare) serveAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.active[part[1]] = id
+		if f.onDone != nil {
+			f.onDone(call)
+		}
 		answer(200, nil)
 	default:
 		f.t.Errorf("unexpected call %s %s", r.Method, call)
@@ -245,11 +254,9 @@ func TestUploadAndDeploy(t *testing.T) {
 	}
 	for _, worker := range []string{previewWorker, productionWorker} {
 		c := f.client(worker)
-		if created, err := c.ensureWorker(ctx); err != nil || !created {
-			t.Fatalf("create: %v %v", created, err)
-		}
-		if created, err := c.ensureWorker(ctx); err != nil || created {
-			t.Fatalf("second time: %v %v", created, err)
+		before := len(f.changes)
+		if err := errors.Join(c.ensureWorker(ctx), c.ensureWorker(ctx)); err != nil || len(f.changes) != before+1 {
+			t.Fatalf("create, then find: %v, %v", err, f.changes[before:])
 		}
 		id, err := c.upload(ctx, s, strings.Repeat("a", 40))
 		if err != nil {
@@ -258,13 +265,13 @@ func TestUploadAndDeploy(t *testing.T) {
 		if f.active[worker] != "" {
 			t.Fatal("an upload alone went live")
 		}
-		if err := c.deploy(ctx, id, "", "test"); err != nil {
+		if _, err := c.deploy(ctx, id, "", "test"); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := c.active(ctx); got != id || err != nil {
 			t.Fatalf("active: %q %v", got, err)
 		}
-		if err := c.deploy(ctx, id, "", "test"); err == nil {
+		if deployed, err := c.deploy(ctx, id, "", "test"); err == nil || deployed != deployedNo {
 			t.Fatal("deployed over a version that appeared meanwhile")
 		}
 		v := f.version[id]
@@ -281,7 +288,7 @@ func TestUploadAndDeploy(t *testing.T) {
 		}
 	}
 	f.workers[productionWorker]["subdomain"].(map[string]any)["enabled"] = true
-	if _, err := f.client(productionWorker).ensureWorker(ctx); err == nil {
+	if err := f.client(productionWorker).ensureWorker(ctx); err == nil {
 		t.Error("accepted a production Worker with a workers.dev address")
 	}
 }
@@ -359,6 +366,13 @@ func TestNoChangeLeavesForAnotherTarget(t *testing.T) {
 	if _, err := f.client(productionWorker).http.Do(r); err == nil {
 		t.Error("a request to another host: sent")
 	}
+	// Go sends Opaque instead of the path when both are set.
+	hidden, _ := http.NewRequest("POST", f.api.URL+"/v4/accounts/"+testAccount+"/workers/scripts/"+productionWorker+"/deployments", nil)
+	hidden.URL.Opaque = "/v4/accounts/" + testAccount + "/workers/scripts/acoz-dev/deployments"
+	hidden.Header.Set("Authorization", "Bearer "+testToken)
+	if _, err := f.client(productionWorker).http.Do(hidden); err == nil || len(f.changes) > 0 {
+		t.Errorf("another Worker behind our path: %v, %v", err, f.changes)
+	}
 	// The right one is let through.
 	if err := f.client(productionWorker).detach(ctx, "ee55"); err != nil {
 		t.Error(err)
@@ -398,7 +412,7 @@ func TestOnlyOurCredentialAndNoRedirects(t *testing.T) {
 func TestErrorsShowCodesAndNoSecret(t *testing.T) {
 	f := newFakeCloudflare(t)
 	f.refuse = "POST workers"
-	_, err := f.client(productionWorker).ensureWorker(context.Background())
+	err := f.client(productionWorker).ensureWorker(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "HTTP 403") || !strings.Contains(err.Error(), "10000") {
 		t.Fatalf("got %v", err)
 	}

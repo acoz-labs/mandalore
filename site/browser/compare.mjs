@@ -1,6 +1,7 @@
 // Compares the page with the one it replaces, once for the move (#527), and
 // fails on any difference the plan doesn't list. Usage:
 //   node compare.mjs FOLDER_OR_ADDRESS
+// Remove it, with pixelmatch and pngjs, once acoz-labs/acoz#242 redirects the old page.
 import { PNG } from 'pngjs';
 import pixelmatch from 'pixelmatch';
 import { launch, open } from './page.mjs';

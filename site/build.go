@@ -129,7 +129,7 @@ func buildSite(root string) (site, error) {
 	return s, nil
 }
 
-// writeSite writes the build into a new folder.
+// write puts the build into a new folder.
 func (s site) write(dir string) error {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		if errors.Is(err, fs.ErrExist) {
