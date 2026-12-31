@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Build, publish and check the product page (site/). See
+# docs/product-page-closeout.md. The program is compiled without the
+# Cloudflare credential in the environment, then run.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/product-page.XXXXXX")"
+trap 'rm -rf "${work:?}"' EXIT
+(cd "$root/site" && env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID go build -o "$work/product-page" .)
+status=0
+PRODUCT_PAGE_ROOT="$root" "$work/product-page" "$@" || status=$?
+exit "$status"

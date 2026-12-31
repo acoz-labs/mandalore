@@ -165,6 +165,10 @@ go test -count=1 -run '^(TestSliceHoldsTheWriterUnderASecond|TestToolWritesDurin
 # fails if this pattern misses one.
 go test -count=1 -run '^(TestPageSet|TestHeldOutPages|TestHostileInputsEndWithinBounds|TestRunnerExtractsEachType)$' ./internal/extract/
 go vet ./...
+# The product page is a module of its own (site/), so nothing above runs it.
+# It needs no network and no credential.
+[[ -z "$(gofmt -l site)" ]] || { echo "Run gofmt on site/." >&2; exit 1; }
+(cd site && go vet ./... && go test -race -count=1 ./...)
 for target_os in darwin linux; do
   for target_arch in amd64 arm64; do
     GOOS="$target_os" GOARCH="$target_arch" CGO_ENABLED=0 go build ./...
