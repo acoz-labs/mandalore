@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Build, publish and check the product page (site/). See
+# docs/product-page-closeout.md. The program is compiled without the
+# Cloudflare credential in the environment, then run.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/product-page.XXXXXX")"
+trap 'rm -rf "${work:?}"' EXIT
+
+# A signal to this script stops the program too, and the script waits for it:
+# left alone, a publish would go on by itself with the credential.
+stopped=""
+child=""
+stop() {
+  stopped=1
+  [[ -z "$child" ]] || kill -TERM "$child" 2>/dev/null || true
+}
+trap stop TERM INT HUP
+
+(cd "$root/site" && env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID go build -o "$work/product-page" .)
+[[ -z "$stopped" ]] || exit 143
+PRODUCT_PAGE_ROOT="$root" "$work/product-page" "$@" &
+child=$!
+[[ -z "$stopped" ]] || stop
+while :; do
+  status=0
+  wait "$child" || status=$?
+  # A signal ends the wait early, with the program still running.
+  kill -0 "$child" 2>/dev/null || break
+done
+exit "$status"

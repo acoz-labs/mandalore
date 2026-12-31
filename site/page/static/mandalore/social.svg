@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"><title>Mandalore — Your lore. Across time and space.</title>
+  <defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#171c1b"/><stop offset="1" stop-color="#39412e"/></linearGradient></defs>
+  <rect width="1200" height="630" fill="url(#sky)"/>
+  <g fill="#d5d3b9" opacity=".5"><circle cx="881" cy="74" r="1.5"/><circle cx="1062" cy="127" r="2"/><circle cx="1130" cy="66" r="1"/><circle cx="795" cy="147" r="1"/><circle cx="990" cy="330" r="1.5"/><circle cx="89" cy="345" r="1"/><circle cx="1037" cy="59" r="1"/></g>
+  <circle cx="1005" cy="218" r="73" fill="#9e9b74" opacity=".5"/><circle cx="1028" cy="196" r="69" fill="#252e24"/>
+  <circle cx="898" cy="278" r="11" fill="#9e9b74" opacity=".35"/>
+  <path d="M0 439 115 406 169 423 244 369 282 394 326 353 377 381 434 442 515 415 598 455 656 399 701 405 743 347 786 364 841 298 864 295 887 336 927 389 965 398 1026 349 1080 355 1144 405 1200 377V630H0Z" fill="#777650" opacity=".22"/>
+  <path d="M0 486 118 458 187 471 267 432 350 464 450 448 534 481 617 459 715 473 820 405 873 421 930 402 991 443 1065 415 1126 450 1200 429V630H0Z" fill="#535b3c" opacity=".55"/>
+  <path d="M0 543Q165 480 348 523T698 528Q830 467 972 507T1200 490V630H0Z" fill="#263325"/>
+  <path d="M0 591Q183 542 392 579T754 574Q902 526 1200 568V630H0Z" fill="#14211b"/>
+  <text x="72" y="71" fill="#b8b9a9" font-family="monospace" font-size="17" letter-spacing="3">ACOZ LABS / OPEN SOURCE</text>
+  <text x="67" y="242" fill="#eadcc2" font-family="Impact,Arial Narrow,Arial,sans-serif" font-weight="700" font-size="133" letter-spacing="1">MANDALORE</text>
+  <path d="M73 272H652" stroke="#ac946d" stroke-width="2"/>
+  <text x="72" y="341" fill="#eadcc2" font-family="Arial,sans-serif" font-size="44" font-weight="700" letter-spacing="-1">Your lore.</text>
+  <text x="72" y="395" fill="#eadcc2" font-family="Arial,sans-serif" font-size="44" font-weight="700" letter-spacing="-1">Across time and space.</text>
+  <text x="73" y="553" fill="#eadcc2" font-family="Arial,sans-serif" font-size="24">Persistent memory for your agents.</text>
+  <text x="73" y="589" fill="#b8b9a9" font-family="monospace" font-size="16" letter-spacing="1">MANDALORE.ACOZ.DEV</text>
+</svg>

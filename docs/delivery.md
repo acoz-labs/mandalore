@@ -68,11 +68,15 @@ authorize new self-acceptance. Do not rotate unrelated service credentials.
   match the accepted candidate. Use `bin/release-publication verify` with the
   exact product version and candidate identity as documented by the publisher.
 - `public-installation`: verify fresh public install, update and recovery from
-  the published bytes; record the product-page closeout or its explicit separate
-  scope/status. A release is not proof that all machines auto-updated.
+  the published bytes. A release is not proof that all machines auto-updated.
 - `immutable-release-and-recovery`: verify the immutable tag/release posture,
   preserve prior artifacts and configuration sources, and record safe recovery
   for data/schema changes. Never retarget an existing release.
+- `product-page-live`: after the record PR merges, run `bin/product-page publish`
+  and record its receipt. The live page must show this release, or its changelog
+  entry for a 2.x one. Until [#527](https://github.com/acoz-labs/mandalore/issues/527)
+  closes, the page is acoz.dev's and is updated there.
+  [Product-page closeout](product-page-closeout.md) has the steps for both.
 
 If the publisher needs a narrowly scoped policy-read credential, resolve that
 access explicitly; do not silently skip the provider policy check.

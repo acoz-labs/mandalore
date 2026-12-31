@@ -19,7 +19,8 @@
   "release_criteria": [
     "published-same-bytes",
     "public-installation",
-    "immutable-release-and-recovery"
+    "immutable-release-and-recovery",
+    "product-page-live"
   ],
   "delivery_runbook": "docs/delivery.md",
   "maintenance_branches": [

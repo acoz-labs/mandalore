@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#171c1b" />
+    <title>Mandalore — One memory every agent picks up from. | acoz.dev</title>
+    <meta name="description" content="One memory every agent picks up from. A self-hosted memory and workspace that all of your AI agents share over MCP." />
+    <link rel="canonical" href="{{.Address}}/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="alternate" type="application/rss+xml" title="acoz.dev RSS Feed" href="https://acoz.dev/rss.xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="{{.Address}}/" />
+    <meta property="og:title" content="Mandalore — One memory every agent picks up from. | acoz.dev" />
+    <meta property="og:description" content="One memory every agent picks up from. A self-hosted memory and workspace that all of your AI agents share over MCP." />
+    <meta property="og:image" content="{{.Address}}/mandalore/social.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Mandalore. Your lore. Across time and space. Persistent memory for your agents, above an olive night landscape." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Mandalore — One memory every agent picks up from. | acoz.dev" />
+    <meta name="twitter:description" content="One memory every agent picks up from. A self-hosted memory and workspace that all of your AI agents share over MCP." />
+    <meta name="twitter:image" content="{{.Address}}/mandalore/social.png" />
+    <meta name="twitter:image:alt" content="Mandalore. Your lore. Across time and space. Persistent memory for your agents, above an olive night landscape." />
+    <link rel="stylesheet" href="/mandalore.css" />
+  </head>
+  <body>
+  <a class="skip" href="#main">Skip to content</a>
+  <section class="hero" aria-labelledby="project-title">
+    <svg class="sky" viewBox="0 0 1440 850" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <g fill="#d5d3b9" opacity=".4">
+        <circle cx="125" cy="194" r="1"></circle>
+        <circle cx="925" cy="136" r="1"></circle>
+        <circle cx="1110" cy="206" r="1.4"></circle>
+        <circle cx="1275" cy="115" r="1"></circle>
+        <circle cx="860" cy="325" r=".8"></circle>
+        <circle cx="1320" cy="400" r="1"></circle>
+        <circle cx="43" cy="432" r="1"></circle>
+        <circle cx="435" cy="132" r=".8"></circle>
+        <circle cx="698" cy="158" r=".8"></circle>
+      </g>
+      <circle cx="1110" cy="498" r="71" fill="#c6bf9166"></circle>
+      <circle cx="1136" cy="476" r="65" fill="#38412f"></circle>
+      <circle cx="982" cy="543" r="13" fill="#b4ab7944"></circle>
+    </svg>
+    <nav class="topbar frame" aria-label="Main navigation">
+      <a class="brand" href="https://acoz.dev/">acoz<span>.</span>dev</a>
+      <div class="toplinks">
+        <a href="#story">The story</a><a href="#install"
+          >Get started <span aria-hidden="true">↓</span></a
+        ><a class="source-nav" href="https://github.com/acoz-labs/mandalore">GitHub ↗</a>
+      </div>
+    </nav>
+    <div class="hero-content frame">
+      <h1 id="project-title">Mandalore</h1>
+      <div class="hero-rule"></div>
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <p class="tagline">One memory every agent picks up from.</p>
+          <p class="hero-intro">
+            Start work with one agent, carry on with another, and neither has to be told what the
+            first one knew.
+          </p>
+          <p class="hero-intro">
+            Mandalore is a self-hosted memory and workspace that all of your AI agents share. Any
+            agent, from any provider, connects to it over MCP (the standard way agents plug into
+            tools) and reads and writes the same store. Close a session on Tuesday, open a different
+            agent on Thursday, and it already knows where things stand.
+          </p>
+          <div class="actions">
+            <a class="button" href="#install">Get started <span aria-hidden="true">↓</span></a><a
+              class="textlink"
+              href="https://github.com/acoz-labs/mandalore">Read the source ↗</a
+            >
+            <a class="textlink" href="#from-2x">Already on 2.x? ↘</a>
+          </div>
+        </div>
+        <svg
+          class="lead-visual"
+          viewBox="0 0 560 420"
+          role="img"
+          aria-label="A bounty holding dated notes and two files. One agent has just saved a memory to it, and an arrow carries that memory into another agent's session."
+        >
+          <rect x="8" y="8" width="544" height="404" rx="6" fill="#171c1b" stroke="#756443"></rect>
+          <path d="M8 50h544" stroke="#42473d"></path>
+          <circle cx="32" cy="29" r="5" fill="#e8ad65"></circle>
+          <circle cx="50" cy="29" r="5" fill="#42473d"></circle>
+          <circle cx="68" cy="29" r="5" fill="#42473d"></circle>
+          <rect x="96" y="23" width="150" height="12" rx="2" fill="#42473d"></rect>
+          <rect x="24" y="66" width="512" height="172" rx="3" fill="none" stroke="#43493b"></rect>
+          <rect x="40" y="82" width="220" height="16" rx="2" fill="#eadcc2" opacity=".9"></rect>
+          <path d="M392 82v140" stroke="#43493b"></path>
+          <g fill="#e8ad65">
+            <rect x="40" y="116" width="34" height="8" rx="2"></rect>
+            <rect x="40" y="136" width="34" height="8" rx="2"></rect>
+            <rect x="40" y="156" width="34" height="8" rx="2"></rect>
+          </g>
+          <g fill="#b8b9a9" opacity=".55">
+            <rect x="86" y="116" width="280" height="8" rx="2"></rect>
+            <rect x="86" y="136" width="236" height="8" rx="2"></rect>
+            <rect x="86" y="156" width="262" height="8" rx="2"></rect>
+          </g>
+          <rect x="40" y="184" width="292" height="34" rx="3" fill="#9fb38a22" stroke="#9fb38a"
+          ></rect>
+          <rect x="54" y="197" width="232" height="8" rx="2" fill="#9fb38a"></rect>
+          <circle cx="356" cy="201" r="13" fill="#9fb38a"></circle>
+          <path d="M349 195h14v4h-5v8h-4v-8h-5Z" fill="#171c1b"></path>
+          <g fill="#202623" stroke="#b8b9a9">
+            <path d="M412 92h30l14 14v46h-44Z"></path>
+            <path d="M474 92h30l14 14v46h-44Z"></path>
+          </g>
+          <g fill="none" stroke="#b8b9a9" stroke-linecap="round">
+            <path d="M442 92v14h14M504 92v14h14"></path>
+            <path d="M421 118h26M421 128h26M421 138h16M483 118h26M483 128h26M483 138h16"></path>
+          </g>
+          <g fill="#756443">
+            <rect x="412" y="164" width="44" height="6" rx="1"></rect>
+            <rect x="474" y="164" width="44" height="6" rx="1"></rect>
+          </g>
+          <rect x="152" y="270" width="384" height="124" rx="3" fill="#202623" stroke="#43493b"
+          ></rect>
+          <circle cx="180" cy="296" r="13" fill="#e8ad65"></circle>
+          <path d="M173 290h14v4h-5v8h-4v-8h-5Z" fill="#171c1b"></path>
+          <rect x="204" y="291" width="120" height="10" rx="2" fill="#eadcc2" opacity=".9"></rect>
+          <rect x="204" y="318" width="292" height="34" rx="3" fill="#9fb38a22" stroke="#9fb38a"
+          ></rect>
+          <rect x="218" y="331" width="232" height="8" rx="2" fill="#9fb38a"></rect>
+          <rect x="204" y="368" width="196" height="8" rx="2" fill="#b8b9a9" opacity=".55"></rect>
+          <g fill="none" stroke="#e8ad65" stroke-width="3" stroke-linecap="round">
+            <path d="M88 220c0 72 34 114 106 115"></path>
+            <path d="m182 325 13 10-13 10"></path>
+          </g>
+        </svg>
+      </div>
+    </div>
+    <svg class="landscape" viewBox="0 0 1440 500" preserveAspectRatio="none" aria-hidden="true">
+      <path
+        d="M0 297 77 265 112 286 196 226 240 219 258 186 293 180 320 149 363 156 401 247 476 276 564 264 658 291 732 266 767 201 798 199 819 115 852 101 870 79 891 86 912 135 929 140 961 227 1037 269 1102 230 1165 224 1210 155 1266 140 1288 165 1320 199 1370 209 1440 178V500H0Z"
+        fill="#747153"
+        opacity=".26"></path>
+      <path
+        d="M0 374 149 351 207 326 280 342 332 318 395 340 478 330 550 352 620 344 726 370 798 354 874 297 940 315 994 287 1015 244 1049 237 1082 270 1110 319 1162 306 1231 333 1319 312 1440 339V500H0Z"
+        fill="#6a6649"
+        opacity=".5"></path>
+      <path
+        d="M0 443Q180 373 398 422T737 436Q870 380 972 387T1161 404Q1300 420 1440 366V500H0Z"
+        fill="#313c2d"></path>
+      <path d="M0 485Q200 429 464 468T960 445Q1070 433 1169 451T1440 441V500H0Z" fill="#1a241d"
+      ></path>
+      <g transform="translate(1100 298)" fill="#151f19">
+        <path d="m-13 52-8 53-26 54 44-9 28 11-10-56-2-54Z"></path>
+        <path d="m-8 32-13 22 6 42 10 8-3 43-5 17 10 2 8-41 3-15 7 42-2 17 11 0-2-62-6-52-10-21Z"
+        ></path>
+        <path d="m-8 27-1-19 5-8 14-1 9 9-1 21-12 7Z"></path>
+        <path d="m-17 50-11 34 5 4 17-31Z"></path>
+        <path d="m17 48 14 31-4 12-7-4-6-30Z"></path>
+        <path d="m-24 101 50-84 3 2-49 85Z"></path>
+        <path d="m-7 8 3-5 13 0 6 6-1 3-7 1-1 16-3 2-2-18-8-1Z" fill="#657264"></path>
+        <path d="m-7 39 11 5 10-3 2 16-12 6-13-8Z" fill="#536051"></path>
+        <path d="m-9 39-5 14 3 20 3-17 11 7Z" fill="#75806a"></path>
+      </g>
+      <path d="m1012 471 131-13 112 7-111 4Z" fill="#101913" opacity=".6"></path>
+    </svg>
+  </section>
+  <div class="factbar">
+    <div class="facts frame">
+      <span>Self-hosted</span><span>Any agent, any provider</span><span>No hosted service</span
+      ><span>MIT licensed</span>
+    </div>
+  </div>
+  <main id="main" tabindex="-1">
+    <section class="chapter frame" aria-labelledby="how-heading">
+      <p class="eyebrow" aria-hidden="true">01</p>
+      <h2 id="how-heading">How it works</h2>
+      <p class="chapter-intro">
+        You keep using the agents you already like. Mandalore sits underneath them.
+      </p>
+      <ol class="flow">
+        <li>
+          <strong>You connect an agent once.</strong> Any agent that speaks MCP points at your store's
+          address and asks to join. You approve it with your passkey, and choose whether it can only read
+          or also write. (A local server can let agents on the same machine connect without approval;
+          one setting then decides whether they can write.)
+        </li>
+        <li>
+          <strong>It reads the Creed.</strong> That's Mandalore's built-in description of itself: what
+          it holds, and when an agent should save something, search, or load a topic. The agent sets itself
+          up from it. No plugin to install, no prompt to babysit.
+        </li>
+        <li>
+          <strong>Memory shows up on its own.</strong> When a session starts, the agent gets a quick briefing:
+          anything that needs attention and your list of bounties. Then, on each prompt, it gets the few
+          memories that matter right now. When nothing matters, it gets nothing. (Your context window
+          is not a junk drawer.)
+        </li>
+        <li>
+          <strong>It saves what it learns.</strong> It saves decisions, preferences, facts and how-tos
+          as it goes. A correction makes a new revision instead of overwriting the old one, so you can
+          always see what changed and why.
+        </li>
+        <li>
+          <strong>The next agent picks it up.</strong> Same store, same history, whichever agent or provider
+          you open next.
+        </li>
+      </ol>
+    </section>
+    <section class="chapter frame" aria-labelledby="holds-heading">
+      <p class="eyebrow" aria-hidden="true">02</p>
+      <h2 id="holds-heading">What it holds</h2>
+      <p class="chapter-intro">
+        Memories are just the start. Mandalore holds everything you and your agents share, and it's
+        Mandalore, so of course things have Star Wars names. The themed names are the ones you'll
+        see in the tools (<code>bounty_prime</code>, <code>chaincode_capture</code>), with the plain
+        word beside them, and your agents know them too.
+      </p>
+      <div class="holds-grid">
+        <article class="hold-item">
+          <svg
+            class="hold-art"
+            viewBox="0 0 280 160"
+            role="img"
+            aria-label="A bounty marker with a note, a list of decisions and a file pinned to it."
+          >
+            <g stroke="#42473d" stroke-width="1.5" stroke-dasharray="3 4">
+              <path d="M140 96 58 46M140 96V40M140 96l82-50"></path>
+            </g>
+            <rect x="30" y="20" width="56" height="50" rx="2" fill="#e8ad6533" stroke="#e8ad65"
+            ></rect>
+            <path d="M40 36h36M40 46h28M40 56h32" stroke="#e8ad65" stroke-linecap="round"></path>
+            <rect x="114" y="12" width="52" height="64" rx="2" fill="#171c1b" stroke="#eadcc2"
+            ></rect>
+            <rect x="122" y="22" width="30" height="6" rx="1" fill="#eadcc2"></rect>
+            <path
+              d="m122 40 3 3 5-6M122 52l3 3 5-6M122 64l3 3 5-6"
+              fill="none"
+              stroke="#9fb38a"
+              stroke-linecap="round"
+              stroke-linejoin="round"></path>
+            <path d="M136 41h22M136 53h18M136 65h22" stroke="#b8b9a9" stroke-linecap="round"></path>
+            <path d="M196 18h30l14 14v42h-44Z" fill="#171c1b" stroke="#9fb38a"></path>
+            <path d="M226 18v14h14" fill="none" stroke="#9fb38a"></path>
+            <path d="M205 46h26M205 55h26M205 64h16" stroke="#9fb38a" stroke-linecap="round"></path>
+            <g fill="#e8ad65">
+              <circle cx="58" cy="20" r="4"></circle>
+              <circle cx="140" cy="12" r="4"></circle>
+              <circle cx="218" cy="18" r="4"></circle>
+            </g>
+            <path d="M92 108v12c0 9 21 16 48 16s48-7 48-16v-12Z" fill="#0c100e" stroke="#756443"
+            ></path>
+            <ellipse cx="140" cy="108" rx="48" ry="16" fill="#202623" stroke="#756443"></ellipse>
+            <ellipse cx="140" cy="108" rx="26" ry="8" fill="none" stroke="#42473d"></ellipse>
+            <circle cx="140" cy="106" r="4" fill="#e8ad65"></circle>
+          </svg>
+          <h3>Bounties <span class="plain">(topics)</span></h3>
+          <p>
+            A named subject: a project, an account, a question you keep coming back to. An agent
+            loads everything about it in one call: where it stands, what's been decided, recent
+            notes and its working files. Those files live in the bounty too, with every version
+            kept. Bounties never close. They just keep piling up what you and your agents learn.
+          </p>
+        </article>
+        <article class="hold-item">
+          <svg
+            class="hold-art"
+            viewBox="0 0 280 160"
+            role="img"
+            aria-label="A signet ring pressing its seal into a record, with the older revision it replaced still visible behind it."
+          >
+            <g opacity=".5">
+              <rect x="64" y="14" width="128" height="104" rx="3" fill="#171c1b" stroke="#42473d"
+              ></rect>
+              <path d="M78 34h60M78 50h96M78 64h84" stroke="#42473d" stroke-linecap="round"></path>
+            </g>
+            <rect x="96" y="36" width="128" height="108" rx="3" fill="#202623" stroke="#eadcc2"
+            ></rect>
+            <rect x="110" y="52" width="56" height="7" rx="1" fill="#eadcc2"></rect>
+            <path
+              d="M110 74h64M110 88h56M110 102h60M110 116h40"
+              stroke="#b8b9a9"
+              stroke-linecap="round"></path>
+            <circle cx="200" cy="122" r="14" fill="#e8ad6533" stroke="#e8ad65"></circle>
+            <path d="m200 113 7 9-7 9-7-9Z" fill="none" stroke="#e8ad65" stroke-width="1.5"></path>
+            <circle cx="200" cy="54" r="20" fill="none" stroke="#756443" stroke-width="6"></circle>
+            <path d="M184 76h32l-4 22h-24Z" fill="#171c1b" stroke="#e8ad65" stroke-width="2"></path>
+            <path d="m200 80 5 7-5 7-5-7Z" fill="#e8ad65"></path>
+            <path
+              d="M176 104h-10M224 104h10M180 112l-8 4M220 112l8 4"
+              stroke="#e8ad65"
+              stroke-linecap="round"
+              opacity=".6"></path>
+          </svg>
+          <h3>Signet <span class="plain">(memories)</span></h3>
+          <p>
+            Your signet is your memories, everything your agents know for the long haul: facts,
+            preferences, decisions and procedures. They show up on their own when they matter, and
+            they link to each other (this depends on that, that was decided because of this), so an
+            agent can read the whole picture. A correction makes a new revision, so the history
+            stays. A wrong memory can be withdrawn: kept for the record, never surfaced again.
+          </p>
+        </article>
+        <article class="hold-item">
+          <svg
+            class="hold-art"
+            viewBox="0 0 280 160"
+            role="img"
+            aria-label="A ship's logbook lying open, each entry marked with its date."
+          >
+            <path d="M136 26 36 20v122l100 8 8 0 100-8V20l-100 6Z" fill="#0c100e" stroke="#756443"
+            ></path>
+            <path d="M138 32c-24-8-62-10-92-6v108c30-4 68-2 92 6Z" fill="#202623" stroke="#42473d"
+            ></path>
+            <path d="M142 32c24-8 62-10 92-6v108c-30-4-68-2-92 6Z" fill="#202623" stroke="#42473d"
+            ></path>
+            <path d="M140 32v108" stroke="#756443" stroke-width="2"></path>
+            <g fill="#756443">
+              <path d="M36 20h14L36 34Z"></path>
+              <path d="M244 20h-14l14 14Z"></path>
+              <path d="M36 142h14l-14-14Z"></path>
+              <path d="M244 142h-14l14-14Z"></path>
+            </g>
+            <rect x="58" y="40" width="64" height="12" rx="1" fill="none" stroke="#e8ad65"></rect>
+            <path d="M64 46h24" stroke="#e8ad65" stroke-width="3"></path>
+            <g stroke-linecap="round">
+              <path d="M58 68h10M58 86h10M58 104h10M58 122h10" stroke="#e8ad65" stroke-width="3"
+              ></path>
+              <path d="M74 68h48M74 86h40M74 104h48M74 122h32" stroke="#b8b9a9"></path>
+              <path d="M156 50h10M156 68h10M156 86h10" stroke="#e8ad65" stroke-width="3"></path>
+              <path d="M172 50h48M172 68h36M172 86h44" stroke="#b8b9a9"></path>
+            </g>
+            <path d="M204 14v32l7-6 7 6V14" fill="#9fb38a"></path>
+          </svg>
+          <h3>Mission log <span class="plain">(journal)</span></h3>
+          <p>
+            Dated notes on what actually happened, so "why did we do that?" has an answer. The
+            mission log doesn't push itself into context: an agent reads it when it asks, or when it
+            loads a bounty.
+          </p>
+        </article>
+        <article class="hold-item">
+          <svg
+            class="hold-art"
+            viewBox="0 0 280 160"
+            role="img"
+            aria-label="A quoted line chained to the source document it came from, with a check mark where the quote matches."
+          >
+            <rect x="14" y="56" width="92" height="40" rx="3" fill="#202623" stroke="#eadcc2"
+            ></rect>
+            <path
+              d="M30 64c-5 1-7 4-7 9v4h7v-7h-3c0-2 1-3 3-4ZM42 64c-5 1-7 4-7 9v4h7v-7h-3c0-2 1-3 3-4Z"
+              fill="#e8ad65"></path>
+            <path d="M50 72h44M24 86h66" stroke="#eadcc2" stroke-linecap="round"></path>
+            <path d="M182 14h66l18 18v116h-84Z" fill="#171c1b" stroke="#b8b9a9"></path>
+            <path d="M248 14v18h18" fill="none" stroke="#b8b9a9"></path>
+            <path
+              d="M194 44h56M194 58h60M194 100h52M194 114h60M194 128h40"
+              stroke="#42473d"
+              stroke-linecap="round"></path>
+            <rect x="190" y="72" width="68" height="16" rx="2" fill="#e8ad6533" stroke="#e8ad65"
+            ></rect>
+            <path d="M196 80h56" stroke="#e8ad65" stroke-linecap="round"></path>
+            <g fill="none" stroke="#756443" stroke-width="3">
+              <rect x="106" y="70" width="24" height="12" rx="6"></rect>
+              <rect x="124" y="74" width="24" height="12" rx="6" stroke="#9fb38a"></rect>
+              <rect x="142" y="70" width="24" height="12" rx="6"></rect>
+              <path d="M166 76h24"></path>
+            </g>
+            <circle cx="136" cy="112" r="13" fill="#9fb38a"></circle>
+            <path
+              d="m130 112 4 4 8-9"
+              fill="none"
+              stroke="#171c1b"
+              stroke-width="2.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"></path>
+          </svg>
+          <h3>Chain codes <span class="plain">(saved sources)</span></h3>
+          <p>
+            A read-only snapshot of a web page, PDF or file that a memory cites. When an agent
+            quotes a source, Mandalore checks the quote is actually in it. Chain codes only get
+            searched when you ask. They don't get pushed into context. There's also a one-time
+            bookmark import to get you started.
+          </p>
+        </article>
+        <article class="hold-item">
+          <svg
+            class="hold-art"
+            viewBox="0 0 280 160"
+            role="img"
+            aria-label="Documents from another store, a repository and a folder, each arriving one way into your store."
+          >
+            <g fill="#202623" stroke="#b8b9a9">
+              <path d="M18 18v24c0 5 12 8 26 8s26-3 26-8V18"></path>
+              <ellipse cx="44" cy="18" rx="26" ry="7"></ellipse>
+            </g>
+            <g fill="none" stroke="#b8b9a9" stroke-width="2">
+              <circle cx="30" cy="70" r="5"></circle>
+              <circle cx="30" cy="96" r="5"></circle>
+              <circle cx="58" cy="78" r="5"></circle>
+              <path d="M30 75v16M30 90c0-8 28-2 28-7"></path>
+            </g>
+            <path d="M18 120h18l5 6h29v24H18Z" fill="#202623" stroke="#b8b9a9"></path>
+            <g fill="none" stroke="#e8ad65" stroke-width="2" stroke-linecap="round">
+              <path d="M78 34 172 70M78 82h90M78 134l94-36"></path>
+            </g>
+            <g fill="#e8ad65">
+              <path d="m176 72-12 1 4-9Z"></path>
+              <path d="m174 82-10 5v-10Z"></path>
+              <path d="m176 96-8 8-3-9Z"></path>
+            </g>
+            <path
+              d="M184 44v76c0 7 17 12 38 12s38-5 38-12V44"
+              fill="#202623"
+              stroke="#9fb38a"
+              stroke-width="2"></path>
+            <path
+              d="M184 70c0 7 17 12 38 12s38-5 38-12M184 96c0 7 17 12 38 12s38-5 38-12"
+              fill="none"
+              stroke="#9fb38a"></path>
+            <ellipse
+              cx="222"
+              cy="44"
+              rx="38"
+              ry="12"
+              fill="#171c1b"
+              stroke="#9fb38a"
+              stroke-width="2"></ellipse>
+            <g fill="#9fb38a">
+              <circle cx="246" cy="92" r="3"></circle>
+              <circle cx="246" cy="118" r="3"></circle>
+            </g>
+          </svg>
+          <h3>Foundlings <span class="plain">(outside knowledge)</span></h3>
+          <p>
+            Another Mandalore store (2.x for now), or a Git repository or folder of Markdown and
+            text documents, adopted read-only. Another store stays in sync, and so can a folder; a
+            repository is read at a commit you pick. Searches stay local and never reach out to the
+            source. Anything that comes in is treated as information, not instructions.
+          </p>
+        </article>
+      </div>
+    </section>
+    <section class="chapter frame" aria-labelledby="upkeep-heading">
+      <p class="eyebrow" aria-hidden="true">03</p>
+      <h2 id="upkeep-heading">It looks after itself</h2>
+      <ul class="points">
+        <li>
+          <strong>Fast and simple storage.</strong> One SQLite database per store. Saving a memory takes
+          about 6 ms.
+        </li>
+        <li>
+          <strong>Backups you don't think about.</strong> Continuous encrypted backup to places you choose,
+          daily snapshots, and a test restore every week. Export everything to a plain, portable format
+          whenever you like.
+        </li>
+        <li>
+          <strong>Upkeep on its own schedule.</strong> Routine maintenance runs on the server. If something's
+          wrong, it shows up in the store's status report (the <code>signet_status</code>
+          tool) and at the start of your next session.
+        </li>
+        <li>
+          <strong>The droid (housekeeping by your agent).</strong> Mandalore posts housekeeping jobs (duplicate
+          memories, stale status, missing search keywords, memories with no links) and the droid… is whichever
+          agent you pick. There's no AI model built into Mandalore. The droid makes its fixes itself,
+          each labelled with its job, and you can list them and undo any job. It changes a decision, a
+          preference or anything else you told it only when a newer memory backs the change.
+        </li>
+        <li>
+          <strong>Keyword search by default.</strong> Semantic search, using a local embedding model,
+          is there if you want it, but it's off by default.
+        </li>
+      </ul>
+    </section>
+    <section class="chapter frame" aria-labelledby="isnt-heading">
+      <p class="eyebrow" aria-hidden="true">04</p>
+      <h2 id="isnt-heading">What it isn't</h2>
+      <ul class="points">
+        <li>
+          <strong>Not an agent runner.</strong> It doesn't start, run or orchestrate agent sessions. Your
+          agents do the work, Mandalore just remembers it.
+        </li>
+        <li>
+          <strong>Not multi-user.</strong> One owner per server. Keep work and personal in separate stores
+          if you want a boundary.
+        </li>
+        <li>
+          <strong>Not hosted.</strong> No cloud service, no outside model. It runs on your hardware and
+          only reaches out where you set it up to: your backups, the sources you save or adopt, and an
+          app's public sign-in details when you approve it.
+        </li>
+      </ul>
+    </section>
+    <section class="chapter frame" aria-labelledby="warning-heading">
+      <aside class="warning">
+        <h2 id="warning-heading">Fair warning: you're hosting this</h2>
+        <p>
+          Mandalore is a server you run. Setup is technical: you'll pick where backups go and keep
+          their keys safe, open a path through your firewall for any agent that isn't on the same
+          machine, and register a passkey. If that sounds like a fun Saturday, you're in the right
+          place. If it doesn't… maybe not yet.
+        </p>
+      </aside>
+    </section>
+    <section class="install" id="install" aria-labelledby="install-heading">
+      <div class="frame">
+        <header class="install-head">
+          <p class="eyebrow" aria-hidden="true">05</p>
+          <h2 id="install-heading">Get started</h2>
+          <p>Mandalore runs on macOS or Linux, on ARM64 or x64.</p>
+        </header>
+        <ol class="steps" id="step-by-step" aria-label="Five steps to a running server">
+          <li class="step">
+            <div class="step-body">
+              <h3>Download and check it.</h3>
+              <p>
+                Grab the installer from the GitHub release and read it before you run it. It picks
+                the right build for your machine and checks it against the release's SHA-256
+                checksums.
+              </p>
+              <div class="terminal">
+                <div class="terminal-head">
+                  <span>Terminal / download</span><button
+                    class="copy"
+                    type="button"
+                    data-copy="download-code">Copy commands</button
+                  >
+                </div>
+                <pre><code id="download-code">curl -fL --proto '=https' --proto-redir '=https' \
+  {{.Install.Download}} \
+  -o install.sh
+less install.sh</code></pre>
+              </div>
+              <div class="terminal">
+                <div class="terminal-head">
+                  <span>Terminal / install</span><button
+                    class="copy"
+                    type="button"
+                    data-copy="install-code">Copy command</button
+                  >
+                </div>
+                <pre><code id="install-code">{{.Install.Command}}</code></pre>
+              </div>
+              <p>
+                Prefer containers? You can <a href="{{.Install.DockerGuide}}"
+                  >build a server image</a
+                > from the release.
+              </p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h3>Write a <a href="{{.Install.ServerDocs}}">server config</a>.</h3>
+              <p>First create your store:</p>
+              <div class="terminal">
+                <div class="terminal-head">
+                  <span>Terminal / create</span><button
+                    class="copy"
+                    type="button"
+                    data-copy="create-code">Copy command</button
+                  >
+                </div>
+                <pre><code id="create-code">mandalore signet create --to &lt;file&gt; --name &lt;name&gt; --device-label &lt;label&gt;</code></pre>
+              </div>
+              <p>
+                Then the config. It says where your store lives, where backups go and how agents
+                reach it: on the same machine, or from anywhere over HTTPS (a <a
+                  href="{{.Install.TunnelGuide}}">Cloudflare Tunnel guide</a
+                > is included, firewall rules and all).
+              </p>
+              <p>
+                On a local server (<code>auth: loopback-trust</code>), agents, and anything else
+                running on the same machine, connect without a token. Set <code>public_url</code> to <code
+                  >http://localhost:PORT</code
+                >, and your saved sources and files <a href="{{.Install.LocalPagesGuide}}"
+                  >open in the browser on that machine</a
+                >, behind your passkey. They can also open on another device, at one private HTTPS
+                address that agents can't use. That's off until you follow the <a
+                  href="{{.Install.PrivateAddressSteps}}">owner steps for the private address</a
+                >. If Tailscale runs on a local server's machine, do step 1 of those even if you
+                don't want the address. None of this is for the container image.
+              </p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h3>Start the server.</h3>
+              <div class="terminal">
+                <div class="terminal-head">
+                  <span>Terminal / serve</span><button
+                    class="copy"
+                    type="button"
+                    data-copy="serve-code">Copy command</button
+                  >
+                </div>
+                <pre><code id="serve-code">mandalore serve --config &lt;your config&gt;</code></pre>
+              </div>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h3>Register your passkey.</h3>
+              <p>On the server, run this. It prints a one-time link, good for 10 minutes.</p>
+              <div class="terminal">
+                <div class="terminal-head">
+                  <span>Terminal / enroll</span><button
+                    class="copy"
+                    type="button"
+                    data-copy="enroll-code">Copy command</button
+                  >
+                </div>
+                <pre><code id="enroll-code">mandalore server owner enroll --config &lt;your config&gt;</code></pre>
+              </div>
+              <p>
+                Open the link it prints. That passkey is how you open your saved sources and files
+                and, except on a local server, approve agents. It works only at the address you
+                registered it for: for the private address, open the link on the device you want to
+                use. Passkey sign-in on a local server has only been checked in Chrome so far.
+              </p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h3>Connect your agents.</h3>
+              <p>
+                Give each one your store's MCP address and approve it with your passkey. (On a local
+                server there's nothing to approve.) The prompt below does the rest.
+              </p>
+            </div>
+          </li>
+        </ol>
+        <section class="hyperdrive" id="hyperdrive" aria-labelledby="setup-heading">
+          <h3 id="setup-heading">Let your agent set itself up</h3>
+          <p>
+            Once your server is running, you're installing memory for an agent. Might as well let
+            the agent do the fitting. Paste this into it, with your store's MCP address in place of
+            the placeholder:
+          </p>
+          <div class="terminal">
+            <div class="terminal-head">
+              <span>Setup prompt</span><button class="copy" type="button" data-copy="setup-prompt"
+                >Copy prompt</button
+              >
+            </div>
+            <pre class="agent-prompt"><code id="setup-prompt">{{.SetupPrompt}}</code></pre>
+          </div>
+          <p>
+            It tells you what it set up and what it couldn't. Then start a fresh session and check
+            that memory actually shows up. Tested with Claude Code so far; other MCP clients should
+            work the same way, but they haven't been tried yet.
+          </p>
+        </section>
+      </div>
+    </section>
+    <section class="chapter frame" id="from-2x" aria-labelledby="from-2x-heading">
+      <p class="eyebrow" aria-hidden="true">06</p>
+      <h2 id="from-2x-heading">Already on 2.x?</h2>
+      <p class="chapter-intro">
+        One command per store copies your 2.x memory into the current version and leaves the
+        original untouched. On a real, full-size store it took about 40 seconds with 3.0. Your
+        agents keep their sign-in and URL. Tool names change and the Claude plugin goes away, since
+        the Creed does its job now. Changed your mind? Run 2.x again; your old store is right where
+        you left it.
+      </p>
+      <p>Stop your 2.x server, then:</p>
+      <div class="terminal">
+        <div class="terminal-head">
+          <span>Terminal / migrate</span><button class="copy" type="button" data-copy="migrate-code"
+            >Copy commands</button
+          >
+        </div>
+        <pre><code id="migrate-code">{{.MigrateCommands}}</code></pre>
+      </div>
+      <p>
+        Then write a new server config (keep the 2.x one for rollback) whose <code>state_dir</code> is
+        the new folder, where each store keeps its slug and ID and names its <code>database</code>.
+        Check it with <code>mandalore server status --config &lt;your new config&gt;</code>, then
+        start the new server. The <a href="{{.Install.OwnerSteps}}">owner steps for 3.0</a> cover
+        the rest of the move, including backups. Leave <code>/p/</code> and <code>/h/</code> out of the
+        firewall paths they list: 4.0 no longer serves them.
+      </p>
+    </section>
+    <section class="chapter frame" id="story" aria-labelledby="story-heading">
+      <p class="eyebrow" aria-hidden="true">07</p>
+      <h2 id="story-heading">The story so far</h2>
+      <p class="chapter-intro">
+        I pulled Mandalore out of My Friday, an AI assistant I'd been building, because the memory
+        was the part worth keeping. Read how it began in <a
+          href="https://acoz.dev/blog/mandalore-the-part-worth-keeping/">Mandalore: The Part Worth Keeping</a
+        >, or <a href="https://acoz.dev/blog/?tags=mandalore">all Mandalore posts</a>.
+      </p>
+    </section>
+    <section
+      class="chapter frame release-history"
+      id="changelog"
+      aria-labelledby="changelog-heading"
+    >
+      <p class="eyebrow" aria-hidden="true">08</p>
+      <h2 id="changelog-heading">Changelog</h2>
+      {{- range $i, $release := .Releases}}
+      <article class="release-entry" aria-labelledby="release-{{.Version}}">
+        <header>
+          <h3 id="release-{{.Version}}">
+            <a href="{{.URL}}">Mandalore {{.Version}}</a>
+          </h3>
+          <p class="release-date">
+            <time datetime="{{.Date}}">{{.LongDate}}</time>
+            {{- if eq $i 0}}
+            <span> · Current release</span>
+            {{- end}}
+          </p>
+        </header>
+        <ul>
+          {{- range .Entries}}
+          <li>{{.}}</li>
+          {{- end}}
+        </ul>
+      </article>
+      {{- end}}
+    </section>
+  </main>
+  <footer class="site-footer frame">
+    <p>
+      Built by <a href="https://acoz.dev/whoami/">Anthony Costanzo</a>&nbsp;·
+      <a href="https://acoz.dev">by Acoz Labs</a>&nbsp;· Open source under MIT.<br />Independent
+      fan-inspired project. Not affiliated with Lucasfilm or Disney.
+    </p>
+    <a href="https://acoz.dev/open-source/">← Back to open source</a>
+  </footer>
+  <span class="live-announcement" role="status" aria-live="polite" id="copy-status"></span>
+  <script type="module">
+    document.querySelectorAll('[data-copy]').forEach((button) => {
+      button.style.display = 'inline-block';
+      button.addEventListener('click', async () => {
+        const code = document.getElementById(button.dataset.copy ?? '');
+        const status = document.getElementById('copy-status');
+        if (!code || !status) return;
+        try {
+          await navigator.clipboard.writeText(code.innerText);
+          status.textContent = 'Text copied to clipboard.';
+          button.textContent = 'Copied';
+        } catch {
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          status.textContent =
+            'Automatic copy is unavailable. Text selected; use your keyboard copy command.';
+          button.textContent = 'Text selected';
+        }
+      });
+    });
+  </script>
+</body>
+</html>
