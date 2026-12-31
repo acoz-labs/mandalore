@@ -32,13 +32,23 @@ stays out of the race steps, the product's `go.mod` and the release binaries.
 **Deploy: Cloudflare's documented upload API, called from the same program, not Wrangler.**
 Wrangler would put its npm tree in the one process that holds the token. The API covers a
 Worker with only static files ([direct uploads](https://developers.cloudflare.com/workers/static-assets/direct-upload/)).
-The preview deploy proves this early. If it doesn't work, I stop and bring back a plan change
-for a pinned Wrangler.
+It uses Cloudflare's current calls, the same ones for preview and production:
+
+1. Create the Worker, only when it doesn't exist, with its public settings given in that call:
+   `POST /accounts/{account}/workers/workers`.
+2. Send the file list and the missing files: `…/workers/scripts/{name}/assets-upload-session`, then `…/workers/assets/upload`.
+3. Create a version, which doesn't serve anything yet: `…/workers/workers/{name}/versions`, without `deploy`.
+4. Deploy that version: `…/workers/scripts/{name}/deployments`.
+
+Steps 3 and 4 are apart so the check for someone else's deploy can sit between them. The older script upload call,
+which deploys at once, isn't used. The first preview proves that a Worker with only static files can use
+these calls. If it can't, I stop and bring back a plan change.
 
 **Hosting.** Two Workers with static files and no script: `mandalore-page` for production, with its
 `workers.dev` address and preview URLs off, and `mandalore-page-preview`, sent with
 `X-Robots-Tag: noindex`. Requests for static files are free and unlimited on the free plan.
-No AI, Vectorize, analytics or other paid feature.
+No AI, Vectorize or other paid feature. We add no analytics, but Cloudflare adds
+its own to this zone's pages ([below](#cloudflares-analytics-script)).
 
 ### Where the version, dates and changelog come from
 
@@ -65,12 +75,17 @@ Published: 2026-12-27
   non-draft, non-prerelease release with the same UTC date.
 - **Main holds a release file that isn't published yet.** The file has entries but no date. The build
   leaves it out and says so, and the page can still be republished showing the previous release.
-- **Published, but not dated here, or with no file here.** Publishing refuses, names the release and
-  gives the date to add. This covers every published release, 2.x ones included, not only the newest.
+- **Published, but missing here.** Publishing refuses. This covers every published release, 2.x ones included, not
+  only the newest. There are two messages:
+  - *The file has no date:* names the file and the `Published:` line to add.
+  - *There is no file:* names the file to create, where the release's notes are (its own tag, which for 2.x is on the
+    `2.x` branch), and the section to add with its date.
 - **`docs/releases/unreleased.md` has content.** Nothing reads it. Only files named
   `X.Y.Z.md` count, which also leaves out the old candidate guides.
 - **Page copy** for a new feature merges with the date, not with the feature, because the
-  page is published from main.
+  page is published from main. `publish` prints a warning, and puts it in the receipt, when main holds a newer undated release
+  file and the page's copy has changed since the commit that is live. It reads that commit from the live Worker
+  version. If this clone doesn't have the commit, the warning says the copy couldn't be compared.
 
 ### What changes for a reader
 
@@ -106,7 +121,8 @@ Not visible: the `generator` tag naming Astro goes, and the stylesheet gets a pl
 - `build --output DIR` writes the site. No network, no credential.
 - `preview --worker mandalore-page-preview` deploys to the preview Worker only.
 - `publish --worker mandalore-page` deploys to production and verifies the live page.
-- `verify` compares the live page with a build of the current checkout. No credential.
+- `verify` checks that the live page equals a build of the current checkout, and that it shows every published release
+  ([below](#what-verify-proves)). No credential.
 - `rollback --worker NAME --version ID` returns to an earlier version of either Worker and verifies it.
 - `detach-domain --worker mandalore-page --domain mandalore.acoz.dev` takes the address down. It is the rollback
   for the first deploy.
@@ -133,12 +149,48 @@ them, so the target is checked twice:
 - `--worker` is missing or isn't `mandalore-page`;
 - the domain isn't attached and `--attach-domain mandalore.acoz.dev` wasn't given.
 
-**Verifying.** It fetches the page and every file from the live address and compares them byte for byte
-with the build, then checks the version, date, canonical URL, 404, `http` redirect and headers. For
-`robots.txt` it checks that ours is included, because Cloudflare adds its own text on this zone. It
-retries for 5 minutes and needs three good rounds in a row. If they don't come it exits non-zero,
-says the release isn't finished, and prints the previous version ID with the rollback command. It
-doesn't roll back by itself.
+#### What `verify` proves
+
+`publish` ends with the same checks. All must hold:
+
+1. **The live files are ours.** It fetches the page and every file and compares them byte for byte with the build. For
+   `robots.txt` it checks that ours is included, because Cloudflare adds its own text on this zone.
+2. **A browser gets the same page.** It requests the page again with a browser's headers. The only difference allowed is
+   Cloudflare's analytics script.
+3. **The live page is up to date.** It reads the published releases from GitHub, drafts and prereleases left out. The page
+   must name the highest version as the current release, and hold an entry with the right date for
+   every published release. "Highest" is by version number, not GitHub's "latest" flag, so a 2.x release
+   published after a newer 4.x one doesn't become current, but its entry must be live.
+4. **The rest.** The canonical URL, 404, `http` redirect and headers.
+
+It prints the live current version, the most recently published release, and the commit it built from. If GitHub can't be
+read, it fails: it never passes on the first two checks alone. So an old checkout beside an old live page fails, since the
+new release's entry is missing, and the message says that release isn't finished.
+
+It retries for 5 minutes and needs three good rounds in a row. Otherwise it exits non-zero, and `publish` also prints
+the previous version ID with the rollback command. It doesn't roll back by itself.
+
+**After a rollback to an older release,** the first two checks can pass while the third can't. `rollback` then says the older page is
+live and names each release that is unfinished again. It exits with a status of its own, neither success nor
+failure to roll back.
+
+**The preview** gets checks 1, 2 and 4 only, as it can show a branch that isn't published. Neither `preview` nor a
+rollback of the preview Worker reads GitHub.
+
+#### Cloudflare's analytics script
+
+Cloudflare rewrites this zone's pages today. It adds its Web Analytics script just before `</body>`, but only for
+requests that look like a browser's: today's page is 64,200 bytes to `curl` and 64,567 to Chrome. Its docs say
+automatic setup covers subdomains, so the new address will probably get it too.
+
+**We keep it,** since today's page has it, and it is the one difference allowed. It may be present or absent. The check
+allows one `<script>` in exactly that place, with no content of its own, whose source is
+`https://static.cloudflareinsights.com/beacon.min.js/` and one path part, with a `sha512` integrity value and only the
+attributes it has today. With that tag removed, every other byte must equal the build. The path part, the integrity value
+and the settings aren't fixed, because Cloudflare changes them when it updates the script, and a fixed value would fail a good release. The
+receipt records the tag as found.
+
+#### Reruns and the credential
 
 **A rerun with nothing new** finds the live page already equal to the build, uploads nothing,
 verifies, and exits 0. A run interrupted after the deploy ends the same way. One interrupted before
@@ -154,8 +206,8 @@ The receipt holds the commit, version, file hashes and Worker version IDs.
 
 The reviewer does this once, after merge:
 
-1. `publish --worker mandalore-page --commit SHA --attach-domain mandalore.acoz.dev`. It creates the production Worker, which nobody can reach
-   yet, and turns its `workers.dev` address off.
+1. `publish --worker mandalore-page --commit SHA --attach-domain mandalore.acoz.dev`. It creates the production Worker with
+   its `workers.dev` address off from the start, so nobody can reach it yet, and deploys the page to it.
 2. The same command attaches `mandalore.acoz.dev`. Cloudflare then creates the DNS record and the
    certificate. It refuses if another Worker or DNS record already has the name.
 3. It waits up to 30 minutes for the certificate, then verifies as above. A timeout changes nothing: rerun
@@ -182,8 +234,11 @@ could finish with "website update pending".
 1. The release-preparation PR writes the page's changelog entries in the release's own notes, undated.
 2. Publish the release and verify it, as today.
 3. The record PR, which already follows each release, adds `Published: DATE` and any page copy the audit
-   below calls for. It merges before the release is finalized.
-4. Run `bin/product-page publish`. It deploys the page and checks that the live page shows the new version.
+   below calls for. It merges before the release is finalized, so it says `Refs`, never `Closes`: the release tool
+   refuses a closed issue. With page copy under `site/` it counts as code, and needs an approval and a
+   validation receipt before it merges.
+4. Run `bin/product-page publish`. It deploys the page and checks that the live page shows the new version, or the changelog
+   entry for a 2.x release.
 5. Record and finalize the release. This now requires a `product-page-live` result, so **a release isn't
    finished until the live page shows it**.
 
@@ -206,7 +261,7 @@ The record PR states the evidence, or the reason for no change, for each item. I
 through its own repository, and verify the release there. So a release can be finalized before or after go-live.
 
 - **How to tell which case applies:** look at [#527](https://github.com/acoz-labs/mandalore/issues/527). It closes only
-  when the new page is live and verified. Open means acoz.dev; closed means steps 3 and 4 above. Nothing has to be
+  when the new page is live and verified. Open means acoz.dev; closed means the new page, with step 4 above. Nothing has to be
   switched on, so no second PR.
 - If the first deploy is rolled back, #527 is reopened, and the acoz.dev way applies again. acoz#242 starts only once
   #527 is closed.
@@ -243,15 +298,16 @@ Changed:
   It has the audit, the two cases before and after go-live, and the 2.x rule.
   It keeps the still-valid rules from acoz's `docs/mandalore-releases.md`.
 - `docs/delivery.md`, `docs/deployment.md`, `docs/repository.md`: the last step, the commands, the two
-  variable names, rollback, and lessons.
+  variable names, rollback, and lessons. The documented `govulncheck` command gains a second run inside `site/`, which
+  is a module of its own.
 
 Not changed:
 
 - `AGENTS.md` and `docs/operations/local-verification.md` belong to the shared template and are hash-checked,
   so the procedure goes in the repository's own files.
 - The README has no link to the old page, so there is nothing to repoint.
-- The old address stays in the 1.1.0, 1.2.0, 1.3.0 and 1.4.0 notes, which are dated evidence. The only
-  other link, in the closeout checklist, is updated.
+- The old address stays in the 1.1.0, 1.2.0, 1.3.0 and 1.4.0 notes, which are dated evidence. That is an exception to
+  the issue's criterion 7, which the requester has agreed to. The only other link, in the closeout checklist, is updated.
 - acoz's decision record 007 stays there. It records dated permissions for that repository.
 
 ## Order of work
@@ -276,23 +332,25 @@ Not changed:
   output and the receipt for them.
 - **A command changes another Worker, such as acoz.dev's.** Both checks above must fail for that. Tests break
   each on its own.
-- **GitHub's anonymous limit** is 60 requests an hour, and release checks use many. Publishing uses about two. If the
-  limit is reached it refuses, and can be rerun after the reset.
+- **GitHub's anonymous limit** is 60 requests an hour, and release checks use many. Publishing reads the release list
+  twice, before and after the deploy, in about four requests. If the limit is reached it stops, prints the reset time, and can be
+  rerun after it.
 - **A release with no dated notes on main stops every page publish**, a 2.x one included. That is the rule asked
   for. The refusal names the release, and the fix is a small PR.
 - **A release ships while this is under way.** If it is published before this PR merges, its entries and date join
   this PR. If acoz.dev's page copy changes before go-live, the same change is made here by PR, and
   the comparison is run again before the reviewer deploys.
 - **The certificate makes the hostname public** in transparency logs. That is intended.
-- **Cloudflare settings on the zone** could rewrite the HTML. Today they don't. If that changes, the byte
-  comparison fails and shows it.
+- **Cloudflare changes what readers get.** It already adds its analytics script. Any other change fails the browser-style check.
+  If Cloudflare reshapes that tag, the check fails until we allow the new form.
 
 ## Proof
 
 **Same page.** A script in this folder compares the preview with
 <https://acoz.dev/projects/mandalore/> and fails on any difference not in the list above:
 
-- every element, attribute and text node, in order;
+- every element, attribute and text node, in order, with Cloudflare's analytics script on today's page as the one
+  extra element allowed. The preview's address is outside the zone, so it won't have it;
 - full-page screenshots at 390 and 1440 pixels wide, pixel by pixel, with any difference allowed only in the footer;
 - the share card's pixels, with differences allowed only in the changed line;
 - response headers. One expected difference: the new page's HTML has an `ETag`.
@@ -314,6 +372,11 @@ readers aren't covered, as today.
   the Worker, and `acoz.dev` or any other hostname as the domain. Each must send no request that changes anything. The
   same targets are also given straight to the HTTP client, past the first check, and a detach is tried on an ID whose
   record holds another domain or Worker;
+- `verify` with an old checkout and an old live page, which must fail; a 2.x release published after a newer 4.x one, with
+  and without its entry; GitHub unreadable; and the exit after a rollback to an older release;
+- the analytics script present, absent, twice, elsewhere in the page, from another host, with content, and beside any other
+  change;
+- the copy warning, and both messages for a release missing here;
 - each other refusal of `publish`, its rerun, a failed verification, a concurrent deploy, and rollback.
 
 No test names the current version, so a release edits none of them.
@@ -330,7 +393,7 @@ tested against a fake server, and the reviewer runs it for real.
 - **A bad page after a later deploy.** Check out the commit the earlier version was built from (it is in
   the receipt and on the Worker version), then run
   `rollback --worker mandalore-page --version ID`. Cloudflare keeps the 100 newest versions. If this
-  takes the page back to an older release, the newer release counts as unfinished again.
+  takes the page back to an older release, the command names the newer release as unfinished again.
 - **The first deploy, with no earlier version.** `detach-domain` removes the address. The old page is
   still up at acoz.dev, so readers lose nothing. The certificate stays until removed by hand, and does no harm.
 - **After acoz#242 redirects the old address**, taking this one down would leave readers with nothing.
