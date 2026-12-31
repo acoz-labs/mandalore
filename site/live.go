@@ -96,7 +96,8 @@ func (l *liveClient) checkLive(ctx context.Context, at target, s site) (script s
 		if response == nil {
 			continue
 		}
-		if got := response.Header.Get("Content-Type"); got != contentType(path) {
+		// Cloudflare names the charset for some files and not for others.
+		if got := response.Header.Get("Content-Type"); strings.TrimSuffix(got, "; charset=utf-8") != contentType(path) {
 			fail("%s: the content type is %q, not %q", ask, got, contentType(path))
 		}
 		// Cloudflare puts its own rules before ours in this zone's robots.txt.

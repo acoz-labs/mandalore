@@ -297,6 +297,14 @@ func TestVerifyNeedsTheHighestPublishedVersion(t *testing.T) {
 			}
 			return r.URL.Path == "/favicon.svg"
 		},
+		"another content type": func(rw http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/favicon.svg" {
+				return false
+			}
+			rw.Header().Set("Content-Type", "text/plain")
+			rw.Write(w.f.version[w.f.active[productionWorker]].files["/favicon.svg"].data)
+			return true
+		},
 		"noindex on the real page": func(rw http.ResponseWriter, _ *http.Request) bool {
 			rw.Header().Set("X-Robots-Tag", "noindex")
 			return false

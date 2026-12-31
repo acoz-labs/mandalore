@@ -42,9 +42,9 @@ func (s site) paths() []string { return slices.Sorted(maps.Keys(s.files)) }
 func contentType(path string) string {
 	switch filepath.Ext(path) {
 	case ".html":
-		return "text/html; charset=utf-8"
+		return "text/html"
 	case ".css":
-		return "text/css; charset=utf-8"
+		return "text/css"
 	case ".svg":
 		return "image/svg+xml"
 	case ".png":
@@ -54,7 +54,7 @@ func contentType(path string) string {
 	case ".xml":
 		return "application/xml"
 	case ".txt":
-		return "text/plain; charset=utf-8"
+		return "text/plain"
 	}
 	return ""
 }
