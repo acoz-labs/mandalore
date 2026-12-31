@@ -21,6 +21,11 @@ import (
 
 const replayUsage = "eval replay requires --signet DATABASE, --embedder FILE and --prompt-file FILE; it takes [--given ID,…] [--out DIR]"
 
+// makeReplayDir makes a replay's working directory. It is under /tmp, not the
+// system's temporary folder: the embedder's socket path must stay under a Unix
+// socket's 103 bytes. Its test wraps it to learn which directory a replay made.
+var makeReplayDir = func() (string, error) { return os.MkdirTemp("/tmp", "mandalore-replay-") }
+
 // runReplay is `mandalore eval replay` (#478): the meaning gate's answer to
 // one prompt on a copy of a signet. The prompt comes from a file, so it
 // stays out of the command line, and the output holds record IDs and
@@ -56,9 +61,7 @@ func runReplay(args []string, out, errout io.Writer) int {
 			given = append(given, id)
 		}
 	}
-	// Under /tmp, not the system's temporary folder: the embedder's socket
-	// path must stay under a Unix socket's 103 bytes.
-	work, err := os.MkdirTemp("/tmp", "mandalore-replay-")
+	work, err := makeReplayDir()
 	if err != nil {
 		return emit(out, api.Failure("eval.failed", "Cannot create a working directory: "+err.Error(), false))
 	}
