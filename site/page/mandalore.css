@@ -401,6 +401,14 @@ pre code {
 .site-footer a {
   overflow-wrap: anywhere;
 }
+.not-found {
+  padding: 6rem 0;
+}
+.not-found h1 {
+  font-family: Barlow, sans-serif;
+  font-size: clamp(5rem, 14vw, 9rem);
+  margin-bottom: 1.5rem;
+}
 .live-announcement {
   position: absolute;
   width: 1px;

@@ -65,11 +65,11 @@ func TestTheRepositorysPage(t *testing.T) {
 		t.Errorf("the page has %d releases of %d", n, len(s.releases))
 	}
 	// Every local address the page or its styles use is a file of the build.
-	for _, text := range []string{html, string(s.files["/mandalore.css"])} {
+	for _, text := range []string{html, string(s.files["/404.html"]), string(s.files["/mandalore.css"])} {
 		for _, before := range []string{`href="/`, `src="/`, `url('/`, `url("/`, `url(/`} {
 			for _, rest := range strings.Split(text, before)[1:] {
 				name := "/" + rest[:strings.IndexAny(rest, `"')`)]
-				if _, ok := s.files[name]; !ok {
+				if _, ok := s.files[name]; !ok && name != "/" {
 					t.Errorf("the page uses %s, which the build doesn't have", name)
 				}
 			}

@@ -94,7 +94,7 @@ func buildSite(root string) (site, error) {
 	if err != nil {
 		return site{}, err
 	}
-	for name, path := range map[string]string{"page.html.tmpl": "/index.html"} {
+	for name, path := range map[string]string{"page.html.tmpl": "/index.html", "404.html.tmpl": "/404.html"} {
 		var out bytes.Buffer
 		if err := templates.ExecuteTemplate(&out, name, data); err != nil {
 			return site{}, err
