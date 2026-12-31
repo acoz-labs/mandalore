@@ -156,8 +156,8 @@ them, so the target is checked twice:
 
 1. **The live files are ours.** It fetches the page and every file and compares them byte for byte with the build. For
    `robots.txt` it checks that ours is included, because Cloudflare adds its own text on this zone.
-2. **A browser gets the same page.** It requests the page again with a browser's headers. The only difference allowed is
-   Cloudflare's analytics script.
+2. **A browser gets the same page.** It requests the page again with a browser's headers. The only difference allowed, here
+   and in every other HTML answer, is Cloudflare's analytics script.
 3. **The live page is up to date.** It reads the published releases from GitHub, drafts and prereleases left out. The page
    must name the highest version as the current release, and hold an entry with the right date for
    every published release. "Highest" is by version number, not GitHub's "latest" flag, so a 2.x release
@@ -182,9 +182,13 @@ rollback of the preview Worker reads GitHub.
 
 #### Cloudflare's analytics script
 
-Cloudflare rewrites this zone's pages today. It adds its Web Analytics script just before `</body>`, but only for
-requests that look like a browser's: today's page is 64,200 bytes to `curl` and 64,567 to Chrome. Its docs say
-automatic setup covers subdomains, so the new address will probably get it too.
+Cloudflare rewrites this zone's pages today. It adds its Web Analytics script just before `</body>` of every HTML
+answer, the 404 page included, unless the request says `Accept: */*`, as `curl` does. The new address gets it too.
+
+**Changed after go-live.** This plan first said only browsers get the script, so the check allowed it only on its
+browser-like request. Our other requests send no `Accept` header and get it too, so `verify` failed on the right page, and a
+rerun of `publish` would have uploaded it again. The check now allows the script on every HTML answer from the
+production address, whatever the request looks like. The preview's address is outside the zone, so nothing is allowed there.
 
 **We keep it,** since today's page has it, and it is the one difference allowed. It may be present or absent. The check
 allows one `<script>` in exactly that place, with no content of its own, whose source is
@@ -348,7 +352,7 @@ Not changed:
   this PR. If acoz.dev's page copy changes before go-live, the same change is made here by PR, and
   the comparison is run again before the reviewer deploys.
 - **The certificate makes the hostname public** in transparency logs. That is intended.
-- **Cloudflare changes what readers get.** It already adds its analytics script. Any other change fails the browser-style check.
+- **Cloudflare changes what readers get.** It already adds its analytics script. Any other change fails the check.
   If Cloudflare reshapes that tag, the check fails until we allow the new form.
 
 ## Proof
@@ -382,7 +386,8 @@ readers aren't covered, as today.
 - `verify` with an old checkout and an old live page, which must fail; a 2.x release published after a newer 4.x one, with
   and without its entry; GitHub unreadable; and the exit after a rollback to an older release;
 - the analytics script present, absent, twice, elsewhere in the page, from another host, with content, and beside any other
-  change;
+  change; on the page, the 404 page, either or neither, for `verify`, a rerun of `publish` and `rollback`; and on a file that
+  isn't HTML, which must fail;
 - the copy warning, and both messages for a release missing here;
 - each other refusal of `publish`, its rerun, a failed verification, a concurrent deploy, and rollback.
 

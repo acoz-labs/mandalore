@@ -109,8 +109,9 @@ rounds in a row over 90 seconds, then compare the page's releases with GitHub's.
 They fail if GitHub can't be read. `publish` can be run again at any time: it
 uploads nothing when the live page is already this build.
 
-Cloudflare adds its Web Analytics script to the page for browsers. The check
-allows that one tag, in its known form, and nothing else. If Cloudflare changes
+Cloudflare adds its Web Analytics script to the page and the 404 page, for most
+requests but not all. The check allows that one tag, in its known form, on any HTML
+answer, and nothing else. If Cloudflare changes
 the form, the check fails until `site/live.go` allows the new one.
 
 ## The first publish
@@ -163,6 +164,8 @@ A published release stays published: don't rebuild, retag or delete it. Report
   live and lacks a published release, which is then unfinished again. The older
   checkout also checks with its own older rules. If it reports only Cloudflare's
   analytics script and main allows that form, the page is right: say so in the record.
+  A checkout of `8b427bc1`, the first published commit, always ends that way: it says `/`
+  and `/no-such-page` aren't its build's, each longer by the script's 367 bytes.
 - **Undo the first publish** with
   `bin/product-page detach-domain --worker mandalore-page --domain mandalore.acoz.dev --receipt NEW_FILE`,
   and reopen #527. Once the old address redirects here, undo that redirect first,

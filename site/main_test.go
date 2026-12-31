@@ -400,6 +400,121 @@ func TestLiveCheckCatches(t *testing.T) {
 	}
 }
 
+// Cloudflare chooses the requests whose HTML gets its script, so every
+// comparison with the live page allows it, there or not.
+func TestCloudflaresScriptOnAnyPage(t *testing.T) {
+	requests := 0
+	for name, tagged := range map[string]func(*http.Request) bool{
+		"no Accept header":     func(r *http.Request) bool { return r.Header.Get("Accept") == "" },
+		"only the page":        func(r *http.Request) bool { return r.URL.Path == "/" },
+		"only the 404 page":    func(r *http.Request) bool { return r.URL.Path != "/" },
+		"every other request":  func(*http.Request) bool { requests++; return requests%2 == 0 },
+		"every request":        func(*http.Request) bool { return true },
+		"no request":           func(*http.Request) bool { return false },
+		"as the live page did": taggedAsLive,
+	} {
+		w := newWorld(t)
+		w.f.tagged = tagged
+		first := w.firstPublish()
+		if want := name != "no request"; (first.AnalyticsScript != "") != want {
+			t.Errorf("%s: the receipt has the script %q", name, first.AnalyticsScript)
+		}
+		if _, err := w.do("verify"); err != nil {
+			t.Errorf("%s: verify: %v", name, err)
+		}
+		before := len(w.f.changes)
+		if r, err := w.do(w.publishArgs()...); err != nil || r.Deployed != deployedNo || len(w.f.changes) != before {
+			t.Errorf("%s: a rerun changed %v: %v", name, w.f.changes[before:], err)
+		}
+		if _, err := w.do("rollback", "--worker", productionWorker, "--version", first.Version); err != nil || len(w.f.changes) != before {
+			t.Errorf("%s: rollback to the live version: %v", name, err)
+		}
+		w.write("README.md", "Not part of the page.")
+		w.commit()
+		if r, err := w.do(w.publishArgs()...); err != nil || r.Deployed != deployedNo || len(w.f.changes) != before {
+			t.Errorf("%s: a new commit with the same page changed %v: %v", name, w.f.changes[before:], err)
+		}
+	}
+}
+
+func TestOnlyOneScriptAndOnlyInHTML(t *testing.T) {
+	w := newWorld(t)
+	w.firstPublish()
+	tag := sampleTag(t)
+	add := func(text string) func([]byte) []byte {
+		return func(b []byte) []byte { return bytes.Replace(b, []byte("</body>"), []byte(text+"</body>"), 1) }
+	}
+	end := func(b []byte) []byte { return append(b, tag...) }
+	other := `<script src="https://example.com/x.js"></script>`
+	for name, c := range map[string]struct {
+		path   string
+		status int
+		change func([]byte) []byte
+	}{
+		"two on the page":              {"/", 200, add(tag + tag)},
+		"two on the 404 page":          {"/no-such-page", 404, add(tag + tag)},
+		"another script on the page":   {"/", 200, add(other)},
+		"another script on the 404":    {"/no-such-page", 404, add(other)},
+		"another script before it":     {"/", 200, add(other + tag)},
+		"another before it on the 404": {"/no-such-page", 404, add(other + tag)},
+		"on the stylesheet":            {"/mandalore.css", 200, end},
+		"on the sitemap":               {"/sitemap.xml", 200, end},
+		"on an image":                  {"/favicon.svg", 200, end},
+	} {
+		w.serveInstead(c.path, c.status, c.change)
+		_, err := w.do("verify")
+		wantError(t, name, err, "isn't this build after", c.path+" isn't this build's")
+	}
+	// Each comparison refuses by itself: the browser's request, and one of the
+	// repeated ones.
+	for name, c := range map[string]struct {
+		nth  int // Of a round's requests for the page.
+		want string
+	}{"the browser's request": {2, "a browser gets another page"}, "a repeated request": {7, "in a row got another page"}} {
+		w.serveInstead("/", 200, add(tag+tag))
+		twice, asked := w.f.onServe, 0
+		w.f.onServe = func(rw http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/" {
+				return false
+			}
+			asked++
+			return asked == c.nth && twice(rw, r)
+		}
+		s, err := buildSite(w.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = newLiveClient().checkLive(context.Background(), w.production, s)
+		wantError(t, name, err, c.want)
+	}
+	// A stylesheet that holds </body>, with the script right before it as in a page.
+	styled, err := buildSite(w.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styled.files["/mandalore.css"] = append(styled.files["/mandalore.css"], "/* </body> */"...)
+	w.serveInstead("/mandalore.css", 200, func([]byte) []byte { return add(tag)(styled.files["/mandalore.css"]) })
+	_, err = newLiveClient().checkLive(context.Background(), w.production, styled)
+	wantError(t, "the script in a stylesheet, as in a page", err, "/mandalore.css isn't this build's")
+	// The preview's address is outside the zone, so nothing is allowed there.
+	w.f.onServe = nil
+	if _, err := w.do("preview", "--worker", previewWorker); err != nil {
+		t.Fatal(err)
+	}
+	w.serveInstead("/", 200, add(tag))
+	serve := w.f.onServe
+	w.f.onServe = func(rw http.ResponseWriter, r *http.Request) bool {
+		rw.Header().Set("X-Robots-Tag", "noindex")
+		return serve(rw, r)
+	}
+	s, err := buildSite(w.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = newLiveClient().checkLive(context.Background(), target{https: "http://" + w.previewHost, preview: true}, s)
+	wantError(t, "the script on the preview", err, "/ isn't this build's")
+}
+
 // Cloudflare goes on answering some requests with the version before for
 // about a minute. One such answer starts the count of good rounds again.
 func TestOldAnswersHoldThePassBack(t *testing.T) {

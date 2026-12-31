@@ -51,13 +51,15 @@ type fakeCloudflare struct {
 	changes []string            // Every request that isn't a GET.
 	refuse  string              // "METHOD path-suffix" answered with 403.
 	onServe func(http.ResponseWriter, *http.Request) bool
-	gone    bool              // Answers nothing more.
-	onDone  func(call string) // After a change, before its answer.
+	// Whether an HTML answer of the production site gets Cloudflare's script.
+	tagged func(*http.Request) bool
+	gone   bool              // Answers nothing more.
+	onDone func(call string) // After a change, before its answer.
 }
 
 func newFakeCloudflare(t *testing.T) *fakeCloudflare {
 	f := &fakeCloudflare{
-		t: t, workers: map[string]map[string]any{}, active: map[string]string{}, version: map[string]*fakeVersion{}, store: map[string]fakeFile{},
+		t: t, workers: map[string]map[string]any{}, active: map[string]string{}, version: map[string]*fakeVersion{}, tagged: taggedAsLive, store: map[string]fakeFile{},
 		domains: []map[string]any{{"id": "aa11", "hostname": "acoz.dev", "service": "acoz-dev", "zone_id": testZone, "zone_name": "acoz.dev"}},
 	}
 	f.api = httptest.NewServer(http.HandlerFunc(f.serveAPI))
@@ -205,6 +207,10 @@ func (f *fakeCloudflare) serveAPI(w http.ResponseWriter, r *http.Request) {
 
 // site serves a Worker's active version. The production one stands behind the
 // domain, as a zone with Cloudflare's additions.
+// taggedAsLive is what mandalore.acoz.dev did on 2026-12-31: every HTML answer
+// has the script unless the request says Accept: */*, as curl does.
+func taggedAsLive(r *http.Request) bool { return r.Header.Get("Accept") != "*/*" }
+
 func (f *fakeCloudflare) site(worker string) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -235,7 +241,7 @@ func (f *fakeCloudflare) site(worker string) *httptest.Server {
 		if worker == productionWorker && path == "/robots.txt" {
 			data = append([]byte("# Cloudflare's own rules\n\n"), data...)
 		}
-		if worker == productionWorker && strings.HasPrefix(r.Header.Get("User-Agent"), "Mozilla/") {
+		if worker == productionWorker && strings.HasPrefix(file.kind, "text/html") && f.tagged(r) {
 			data = bytes.Replace(data, []byte("</body>"), []byte(sampleTag(f.t)+"</body>"), 1)
 		}
 		w.Header().Set("Content-Type", file.kind)

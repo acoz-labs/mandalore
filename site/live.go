@@ -12,10 +12,11 @@ import (
 	"time"
 )
 
-// Cloudflare adds its Web Analytics script to this zone's pages, for requests
-// that look like a browser's. It is the one difference allowed between the
-// build and what a reader gets. The host, file name, attributes and place are
-// fixed; Cloudflare changes the rest when it updates the script.
+// Cloudflare adds its Web Analytics script to this zone's HTML, the 404 page
+// included, for some requests and not for others. It is the one difference
+// allowed between the build and what a reader gets. The host, file name,
+// attributes and place are fixed; Cloudflare changes the rest when it updates
+// the script.
 var analyticsScript = regexp.MustCompile(`<script type="module" src="https://static\.cloudflareinsights\.com/beacon\.min\.js/[A-Za-z0-9]+" integrity="sha512-[A-Za-z0-9+/]+={0,2}" data-cf-beacon='\{[^'<>]*\}' crossorigin="anonymous"></script>\n$`)
 
 // withoutAnalytics takes out one such script standing right before </body>,
@@ -71,7 +72,7 @@ func (l *liveClient) get(ctx context.Context, url string, browser bool) (*http.R
 }
 
 // checkLive compares what the address serves with the build, once. It returns
-// Cloudflare's script as a browser got it, or "".
+// Cloudflare's script as last found, or "".
 func (l *liveClient) checkLive(ctx context.Context, at target, s site) (script string, err error) {
 	var wrong []error
 	fail := func(format string, args ...any) { wrong = append(wrong, fmt.Errorf(format, args...)) }
@@ -89,6 +90,17 @@ func (l *liveClient) checkLive(ctx context.Context, at target, s site) (script s
 			fail("%s: X-Robots-Tag is %q", path, noindex)
 		}
 		return response, body
+	}
+	// ours takes Cloudflare's script out of an answer that may hold it, whatever
+	// the request looked like, and says whether the rest is the build's file.
+	ours := func(path string, body []byte) ([]byte, bool) {
+		if !at.preview && contentType(path) == "text/html" {
+			rest, found := withoutAnalytics(body)
+			if found != "" {
+				body, script = rest, found
+			}
+		}
+		return body, bytes.Equal(body, s.files[path])
 	}
 	for _, path := range s.paths() {
 		want, ask, status := s.files[path], path, http.StatusOK
@@ -111,16 +123,14 @@ func (l *liveClient) checkLive(ctx context.Context, at target, s site) (script s
 			if !bytes.Contains(body, bytes.TrimSpace(want)) {
 				fail("/robots.txt doesn't hold this build's")
 			}
-		} else if !bytes.Equal(body, want) {
-			fail("%s isn't this build's: %d bytes with sha256 %s, not %d with %s", ask, len(body), sum(body), len(want), sum(want))
+		} else if rest, same := ours(path, body); !same {
+			fail("%s isn't this build's: %d bytes with sha256 %s, not %d with %s", ask, len(rest), sum(rest), len(want), sum(want))
 		}
 	}
 	if response, body := fetch("/", http.StatusOK, true); response != nil {
-		rest, found := withoutAnalytics(body)
-		if !bytes.Equal(rest, s.files["/index.html"]) {
+		if _, same := ours("/index.html", body); !same {
 			fail("a browser gets another page than this build's, beyond Cloudflare's analytics script")
 		}
-		script = found
 	}
 	if at.http != "" {
 		response, _, err := l.get(ctx, at.http+"/", false)
@@ -134,8 +144,10 @@ func (l *liveClient) checkLive(ctx context.Context, at target, s site) (script s
 		return "", errors.Join(wrong...)
 	}
 	for n := range pageSamples {
-		if response, body := fetch("/", http.StatusOK, false); response != nil && !bytes.Equal(body, s.files["/index.html"]) {
-			fail("request %d of %d in a row got another page than this build's", n+1, pageSamples)
+		if response, body := fetch("/", http.StatusOK, false); response != nil {
+			if _, same := ours("/index.html", body); !same {
+				fail("request %d of %d in a row got another page than this build's", n+1, pageSamples)
+			}
 		}
 		if len(wrong) > 0 {
 			return "", errors.Join(wrong...)
