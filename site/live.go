@@ -14,9 +14,8 @@ import (
 
 // Cloudflare adds its Web Analytics script to this zone's HTML, the 404 page
 // included, for some requests and not for others. It is the one difference
-// allowed between the build and what a reader gets. The host, file name,
-// attributes and place are fixed; Cloudflare changes the rest when it updates
-// the script.
+// allowed between that HTML and the build. The host, file name, attributes and
+// place are fixed; Cloudflare changes the rest when it updates the script.
 var analyticsScript = regexp.MustCompile(`<script type="module" src="https://static\.cloudflareinsights\.com/beacon\.min\.js/[A-Za-z0-9]+" integrity="sha512-[A-Za-z0-9+/]+={0,2}" data-cf-beacon='\{[^'<>]*\}' crossorigin="anonymous"></script>\n$`)
 
 // withoutAnalytics takes out one such script standing right before </body>,

@@ -205,12 +205,12 @@ func (f *fakeCloudflare) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// site serves a Worker's active version. The production one stands behind the
-// domain, as a zone with Cloudflare's additions.
 // taggedAsLive is what mandalore.acoz.dev did on 2026-12-31: every HTML answer
 // has the script unless the request says Accept: */*, as curl does.
 func taggedAsLive(r *http.Request) bool { return r.Header.Get("Accept") != "*/*" }
 
+// site serves a Worker's active version. The production one stands behind the
+// domain, as a zone with Cloudflare's additions.
 func (f *fakeCloudflare) site(worker string) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

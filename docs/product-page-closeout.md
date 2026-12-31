@@ -111,8 +111,9 @@ uploads nothing when the live page is already this build.
 
 Cloudflare adds its Web Analytics script to the page and the 404 page, for most
 requests but not all. The check allows that one tag, in its known form, on any HTML
-answer, and nothing else. If Cloudflare changes
-the form, the check fails until `site/live.go` allows the new one.
+answer. If Cloudflare changes the form, the check fails until `site/live.go` allows
+the new one. `robots.txt` only has to contain ours, as Cloudflare adds its own text
+there. No other difference is allowed.
 
 ## The first publish
 
@@ -165,7 +166,9 @@ A published release stays published: don't rebuild, retag or delete it. Report
   checkout also checks with its own older rules. If it reports only Cloudflare's
   analytics script and main allows that form, the page is right: say so in the record.
   A checkout of `8b427bc1`, the first published commit, always ends that way: it says `/`
-  and `/no-such-page` aren't its build's, each longer by the script's 367 bytes.
+  and `/no-such-page` aren't its build's, each longer by the script's 367 bytes, and
+  exits 1. It stops before it reads GitHub's releases, so list the published
+  releases the older page lacks yourself: each is unfinished again.
 - **Undo the first publish** with
   `bin/product-page detach-domain --worker mandalore-page --domain mandalore.acoz.dev --receipt NEW_FILE`,
   and reopen #527. Once the old address redirects here, undo that redirect first,
