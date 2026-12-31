@@ -11,9 +11,9 @@ domain. There is no `VERSION` bump or product release. The redirect and the old 
 removal are [acoz#242](https://github.com/acoz-labs/acoz/issues/242), which waits until
 the new page is live and verified.
 
-Three things need an answer before merge: the release procedure change ([below](#the-release-procedure-before-and-after)),
-the visible differences marked "needs a yes" ([below](#what-changes-for-a-reader)), and
-the preview itself.
+The requester has accepted the release procedure change ([below](#the-release-procedure-before-and-after)).
+Two things still need an answer before merge: the visible differences marked "needs a yes"
+([below](#what-changes-for-a-reader)), and the preview itself.
 
 ### Choices
 
@@ -65,12 +65,12 @@ Published: 2026-12-27
   non-draft, non-prerelease release with the same UTC date.
 - **Main holds a release file that isn't published yet.** The file has entries but no date. The build
   leaves it out and says so, and the page can still be republished showing the previous release.
-- **Published, but not dated yet.** Publishing refuses, names the file and gives the date to add,
-  so the page can't be republished as if the old release were current.
+- **Published, but not dated here, or with no file here.** Publishing refuses, names the release and
+  gives the date to add. This covers every published release, 2.x ones included, not only the newest.
 - **`docs/releases/unreleased.md` has content.** Nothing reads it. Only files named
   `X.Y.Z.md` count, which also leaves out the old candidate guides.
 - **Page copy** for a new feature merges with the date, not with the feature, because the
-  page is published from main. The closeout checklist will say so.
+  page is published from main.
 
 ### What changes for a reader
 
@@ -104,20 +104,34 @@ Not visible: the `generator` tag naming Astro goes, and the stylesheet gets a pl
 `bin/product-page` compiles the program with the Cloudflare variables removed, then runs it.
 
 - `build --output DIR` writes the site. No network, no credential.
-- `preview` deploys to the preview Worker only.
-- `publish` deploys to production and verifies the live page.
+- `preview --worker mandalore-page-preview` deploys to the preview Worker only.
+- `publish --worker mandalore-page` deploys to production and verifies the live page.
 - `verify` compares the live page with a build of the current checkout. No credential.
-- `rollback --version ID` returns to an earlier Worker version and verifies it.
-- `detach-domain` takes the address down. It is the rollback for the first deploy.
+- `rollback --worker NAME --version ID` returns to an earlier version of either Worker and verifies it.
+- `detach-domain --worker mandalore-page --domain mandalore.acoz.dev` takes the address down. It is the rollback
+  for the first deploy.
+
+**Only our two Workers and our one domain can be changed.** The account holds other Workers, acoz.dev's among
+them, so the target is checked twice:
+
+1. *When the command starts.* `--worker` is required, with no default. Each command accepts only the names shown above
+   and refuses any other. `--attach-domain` and `--domain` accept only `mandalore.acoz.dev`.
+2. *Right before each request is sent*, in the HTTP client itself, on the request as built. Anything but a read must
+   match a short list of methods and paths. The Worker in the path must be the one the command named, and one of our two.
+   An attach is refused unless its body names our domain and `mandalore-page`, and doesn't ask to take the
+   domain from another Worker. Cloudflare detaches by ID, so the client first reads that ID's
+   record, and refuses unless it holds our domain on `mandalore-page`. File uploads name no Worker: they carry only the
+   short-lived upload token issued for ours, never the API token. Redirects aren't followed.
 
 `publish` refuses, before it uploads anything, when:
 
 - the work tree has any changed or untracked file;
 - `--commit` isn't the full SHA of HEAD, or HEAD isn't the tip of this repository's `main` on GitHub;
-- a dated release isn't published, a date differs, or a newer published release has no date;
+- a dated release isn't published, a date differs, or any published release has no file or no date here;
 - GitHub can't be read, including when its hourly limit is used up (it prints the reset time);
 - `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ACCOUNT_ID` is missing (it names which);
-- the domain isn't attached and `--attach-domain` wasn't given.
+- `--worker` is missing or isn't `mandalore-page`;
+- the domain isn't attached and `--attach-domain mandalore.acoz.dev` wasn't given.
 
 **Verifying.** It fetches the page and every file from the live address and compares them byte for byte
 with the build, then checks the version, date, canonical URL, 404, `http` redirect and headers. For
@@ -140,7 +154,7 @@ The receipt holds the commit, version, file hashes and Worker version IDs.
 
 The reviewer does this once, after merge:
 
-1. `publish --commit SHA --attach-domain`. It creates the production Worker, which nobody can reach
+1. `publish --worker mandalore-page --commit SHA --attach-domain mandalore.acoz.dev`. It creates the production Worker, which nobody can reach
    yet, and turns its `workers.dev` address off.
 2. The same command attaches `mandalore.acoz.dev`. Cloudflare then creates the DNS record and the
    certificate. It refuses if another Worker or DNS record already has the name.
@@ -149,12 +163,13 @@ The reviewer does this once, after merge:
 4. The reviewer runs the browser checks against the live address, then posts the receipt.
 5. Only then can acoz#242 start.
 
-**Will the existing token do?** Cloudflare documents attach and detach as needing only
-`Workers Scripts Write` on the account, which deploying acoz.dev needs too. Attaching also needs the zone's ID, which
-the program reads from the account's existing Worker domains, not the zone API. This is
-untested, because I don't touch production. If attaching is refused, step 1 stands with nothing public. The
-narrowest token to ask for is then Workers Scripts: Edit on this account, plus Workers Routes: Edit on
-the acoz.dev zone only. The other way is to attach the domain once by hand in the dashboard.
+**What the credential must allow.** `CLOUDFLARE_API_TOKEN` needs Workers Scripts: Edit on the one account that
+`CLOUDFLARE_ACCOUNT_ID` names. Cloudflare documents that as enough to deploy, and to attach and detach a domain.
+Attaching also needs the zone's ID, which the program reads from the account's existing Worker domains, not the
+zone API. Attaching is untested, because I don't touch production. If Cloudflare refuses any step, the command stops
+there and prints Cloudflare's error code, and the credential isn't widened to get past it. For an attach, nothing is public at that
+point. The permission most likely missing is Workers Routes: Edit on the acoz.dev zone. The other way is to attach
+the domain once by hand in the dashboard.
 
 ### The release procedure, before and after
 
@@ -166,14 +181,47 @@ could finish with "website update pending".
 
 1. The release-preparation PR writes the page's changelog entries in the release's own notes, undated.
 2. Publish the release and verify it, as today.
-3. The record PR, which already follows each release, adds `Published: DATE`, and merges before the
-   release is finalized.
+3. The record PR, which already follows each release, adds `Published: DATE` and any page copy the audit
+   below calls for. It merges before the release is finalized.
 4. Run `bin/product-page publish`. It deploys the page and checks that the live page shows the new version.
 5. Record and finalize the release. This now requires a `product-page-live` result, so **a release isn't
    finished until the live page shows it**.
 
 **What it costs:** the record PR has to merge before finalizing, so the notes link the issue rather than
 the final receipt. If step 4 fails, the published release stands but stays open.
+
+**The whole-page audit stays, and comes before the record PR merges**, because publishing deploys whatever copy
+is on main. The rewritten checklist keeps every item of today's:
+
+- supported harnesses, in the introduction, support labels, walkthrough and description together;
+- setup-prompt evidence: the test scope stays in the release documentation, the removed Hyperdrive caveat isn't put
+  back, and no universal testing or guarantee claim replaces it;
+- prerequisites and setup routes for each supported harness;
+- upgrade caveats: updater compatibility, active sessions, runtime against data migration, older readers, recovery;
+- capabilities and evidence, with platform test limits and deferred features, keeping dated history as history.
+
+The record PR states the evidence, or the reason for no change, for each item. Its reviewer checks that before merging.
+
+**Until the first go-live is verified**, `product-page-live` is met the current way: update the acoz.dev page
+through its own repository, and verify the release there. So a release can be finalized before or after go-live.
+
+- **How to tell which case applies:** look at [#527](https://github.com/acoz-labs/mandalore/issues/527). It closes only
+  when the new page is live and verified. Open means acoz.dev; closed means steps 3 and 4 above. Nothing has to be
+  switched on, so no second PR.
+- If the first deploy is rolled back, #527 is reopened, and the acoz.dev way applies again. acoz#242 starts only once
+  #527 is closed.
+- The release's entries and date go into its notes here in both cases. Otherwise the go-live itself would be refused.
+- The checklist and `docs/delivery.md` both say this. The release report links the evidence for whichever page it used.
+
+**2.x maintenance releases.** The result applies to them too. It passes when that release's changelog entry is live
+on the page, though it never becomes the current version. Its notes, with entries and date, therefore also land
+on main, and publishing refuses while they're missing.
+
+The release tool can't require this through main's config alone. It reads `release_criteria` from the candidate's own
+commit, and the `2.x` branch has its own `.sdlc/config.json` without the new result. So the next 2.x release's
+preparation PR, which goes into `2.x` anyway, adds `product-page-live` there. The checklist and the 2.x entry in
+`docs/repository.md` say so. The tool accepts results the config doesn't list, so the report can carry it regardless.
+For the same reason, a main candidate cut before this PR merges isn't asked for the result.
 
 ## Files that change
 
@@ -190,8 +238,9 @@ Changed:
 
 - `docs/releases/X.Y.Z.md`, all 38: the section above, added at the end.
 - `bin/ci`: one step of its own for `site/` (format, vet, tests, a build).
-- `.sdlc/config.json`: `product-page-live` joins `release_criteria`.
+- `.sdlc/config.json`: `product-page-live` joins `release_criteria`. The `2.x` branch's own copy changes with its next release.
 - `docs/product-page-closeout.md`: rewritten for the new procedure under the same name, since published notes link to it.
+  It has the audit, the two cases before and after go-live, and the 2.x rule.
   It keeps the still-valid rules from acoz's `docs/mandalore-releases.md`.
 - `docs/delivery.md`, `docs/deployment.md`, `docs/repository.md`: the last step, the commands, the two
   variable names, rollback, and lessons.
@@ -215,7 +264,7 @@ Not changed:
 6. Deploy the preview. Run the comparison and browser checks on it. Rehearse a second deploy, a rerun with
    nothing new, and a rollback there.
 7. Docs, simplify, self-review with the security pass, full `bin/ci`.
-8. The lead takes the preview and the procedure change to the requester. Merge waits for both answers.
+8. The lead takes the preview to the requester. Merge waits for the answer.
 
 ## Risks
 
@@ -225,11 +274,15 @@ Not changed:
   fails on any difference that isn't listed.
 - **The token leaks.** Tests put known fake values in the variables and make each call fail, then search all
   output and the receipt for them.
-- **A deploy hits the wrong Worker.** Names are constants. No command takes one, and `preview` can't reach production.
+- **A command changes another Worker, such as acoz.dev's.** Both checks above must fail for that. Tests break
+  each on its own.
 - **GitHub's anonymous limit** is 60 requests an hour, and release checks use many. Publishing uses about two. If the
   limit is reached it refuses, and can be rerun after the reset.
-- **A fix release on 2.x** may have no file on main. If it is older than the page's current release,
-  publishing prints a warning and goes on. If newer, it refuses.
+- **A release with no dated notes on main stops every page publish**, a 2.x one included. That is the rule asked
+  for. The refusal names the release, and the fix is a small PR.
+- **A release ships while this is under way.** If it is published before this PR merges, its entries and date join
+  this PR. If acoz.dev's page copy changes before go-live, the same change is made here by PR, and
+  the comparison is run again before the reviewer deploys.
 - **The certificate makes the hostname public** in transparency logs. That is intended.
 - **Cloudflare settings on the zone** could rewrite the HTML. Today they don't. If that changes, the byte
   comparison fails and shows it.
@@ -254,23 +307,29 @@ readers aren't covered, as today.
 
 **In `bin/ci`** there is no new tool: Go is already required, and the step uses no network. Tests cover:
 
-- undated, unpublished, wrongly dated, malformed and duplicate releases, and text planted in `unreleased.md`;
+- undated, unpublished, missing (a 2.x one too), wrongly dated, malformed and duplicate releases, and text planted in `unreleased.md`;
 - the setup prompt's hash, the anchors, that no link starts with `/` except to the site's own files, and that
   removed features appear only in the changelog;
-- each refusal of `publish`, its rerun, a failed verification, a concurrent deploy, and rollback.
+- the target checks, for `preview`, `publish`, `rollback` and `detach-domain`: `acoz-dev`, an unknown name and no name as
+  the Worker, and `acoz.dev` or any other hostname as the domain. Each must send no request that changes anything. The
+  same targets are also given straight to the HTTP client, past the first check, and a detach is tried on an ID whose
+  record holds another domain or Worker;
+- each other refusal of `publish`, its rerun, a failed verification, a concurrent deploy, and rollback.
 
 No test names the current version, so a release edits none of them.
 
 **The reviewer exercises on the real thing:** the preview, a refused publish for each reason above, then the
 go-live, a rerun that uploads nothing, and the live checks.
 
-Not checked yet: that GitHub's publication dates equal the page's for the 1.x releases. acoz's tests tie only
-2.0.0 and later to GitHub. If any differ, I'll report them rather than change a date.
+The lead compared all 38 dates on the page with GitHub's published, non-draft, non-prerelease releases. Every one
+matches in UTC, from 1.0.0 to 4.1.0. I don't read GitHub's releases while building: the publish step's check is
+tested against a fake server, and the reviewer runs it for real.
 
 ## Rollback
 
 - **A bad page after a later deploy.** Check out the commit the earlier version was built from (it is in
-  the receipt and on the Worker version), then run `rollback --version ID`. Cloudflare keeps the 100 newest versions. If this
+  the receipt and on the Worker version), then run
+  `rollback --worker mandalore-page --version ID`. Cloudflare keeps the 100 newest versions. If this
   takes the page back to an older release, the newer release counts as unfinished again.
 - **The first deploy, with no earlier version.** `detach-domain` removes the address. The old page is
   still up at acoz.dev, so readers lose nothing. The certificate stays until removed by hand, and does no harm.
