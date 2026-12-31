@@ -118,6 +118,8 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 		t.Fatal("setup: the closed signet kept a -wal")
 	}
 
+	// With another TMPDIR, a folder made there can't pass for one under /tmp.
+	t.Setenv("TMPDIR", t.TempDir())
 	made := recordReplayDirs(t)
 	for name, db := range map[string]string{"leftover WAL": withWAL, "leftover WAL, no -shm": noSHM, "closed": closed} {
 		before := map[string]fileState{}
