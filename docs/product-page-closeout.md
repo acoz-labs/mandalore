@@ -11,17 +11,17 @@ version, dates and changelog come from the last section of each
 
 ## Which page applies
 
-Look at [#527](https://github.com/acoz-labs/mandalore/issues/527), which closes
-only when the new page is live and verified.
+Always this one. The old address, <https://acoz.dev/projects/mandalore/>, redirects
+here. Look at [#527](https://github.com/acoz-labs/mandalore/issues/527) to see
+whether the page is up:
 
-- **Closed:** follow this page.
-- **Open** (or reopened after a rollback of the first deploy): the page is still
-  <https://acoz.dev/projects/mandalore/>. Update it through the acoz-labs/acoz
-  repository's own issue, review and deploy, as its `docs/mandalore-releases.md`
-  says, and verify the release there. That meets `product-page-live`.
-
-Do steps 1 to 3 below in both cases, or the first publish here is refused. The
-release report links the evidence for whichever page it used.
+- **Closed:** it is. Follow the steps below.
+- **Reopened** after [the first publish was undone](#undo-the-first-publish): it is
+  down. The page acoz.dev then shows is an old copy that stops at 4.1.0. Don't update
+  it: it doesn't meet `product-page-live`. Do steps 1 to 3, report **product
+  published; product page pending**, and leave the release open. When the page can
+  come back, run [the first publish](#the-first-publish) again as step 4, with
+  `--attach-domain`, then do step 5.
 
 ## Steps
 
@@ -169,7 +169,33 @@ A published release stays published: don't rebuild, retag or delete it. Report
   and `/no-such-page` aren't its build's, each longer by the script's 367 bytes, and
   exits 1. It stops before it reads GitHub's releases, so list the published
   releases the older page lacks yourself: each is unfinished again.
-- **Undo the first publish** with
-  `bin/product-page detach-domain --worker mandalore-page --domain mandalore.acoz.dev --receipt NEW_FILE`,
-  and reopen #527. Once the old address redirects here, undo that redirect first,
-  or readers are left with nothing.
+
+### Undo the first publish
+
+This takes the address down, so prefer a rollback or a fix. The order matters: the old
+address redirects here, and readers would be left with nothing.
+
+1. **Undo the redirect.** In a checkout of acoz-labs/acoz, with that site's deploy
+   credential, restore its last version that has the old page:
+
+   ```sh
+   npx wrangler versions deploy 06487a4d-6f19-47d7-8c44-16957f6958eb@100% \
+     --config wrangler.production.jsonc --yes
+   ```
+
+   Nobody has run this command yet
+   ([where it comes from](https://github.com/acoz-labs/acoz/issues/242#issuecomment-8261247006)).
+   It also undoes every acoz.dev release made since the redirect. Check that
+   <https://acoz.dev/projects/mandalore/> answers 200.
+2. **Make it last.** Revert [acoz#244](https://github.com/acoz-labs/acoz/pull/244) on
+   acoz's main, or its next deploy brings the redirect back.
+3. **Only then take this address down,** and reopen #527:
+
+   ```sh
+   bin/product-page detach-domain --worker mandalore-page \
+     --domain mandalore.acoz.dev --receipt NEW_FILE
+   ```
+
+**Never redirect mandalore.acoz.dev to the old address,** even for a while. Browsers
+keep the old address's 301 to this one, so the two would send them round in a loop.
+For the same reason, some readers still come here after step 3 and find nothing.
