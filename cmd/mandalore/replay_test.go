@@ -56,10 +56,23 @@ func stateOf(t *testing.T, path string) (fileState, bool) {
 	return fileState{sha256.Sum256(raw), info.ModTime()}, true
 }
 
-func replayDirs(t *testing.T) []string {
+// recordReplayDirs returns a list that gains each working directory a replay
+// makes, as the product makes it. Other replays on the machine make theirs
+// under the same name in /tmp, so a listing of /tmp can't tell whose is left
+// (#533).
+func recordReplayDirs(t *testing.T) *[]string {
 	t.Helper()
-	dirs, _ := filepath.Glob("/tmp/mandalore-replay-*")
-	return dirs
+	made, product := &[]string{}, makeReplayDir
+	makeReplayDir = func() (string, error) {
+		dir, err := product()
+		if info, statErr := os.Lstat(dir); err == nil && (statErr != nil || !info.IsDir()) {
+			t.Errorf("the replay's working directory %q isn't there: %v", dir, statErr)
+		}
+		*made = append(*made, dir)
+		return dir, err
+	}
+	t.Cleanup(func() { makeReplayDir = product })
+	return made
 }
 
 // `mandalore eval replay` works on its own copy: the given signet's files
@@ -105,6 +118,7 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 		t.Fatal("setup: the closed signet kept a -wal")
 	}
 
+	made := recordReplayDirs(t)
 	for name, db := range map[string]string{"leftover WAL": withWAL, "leftover WAL, no -shm": noSHM, "closed": closed} {
 		before := map[string]fileState{}
 		for _, suffix := range []string{"", "-wal", "-shm"} {
@@ -112,7 +126,7 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 				before[suffix] = st
 			}
 		}
-		dirsBefore := replayDirs(t)
+		*made = nil
 		var out, errout bytes.Buffer
 		run(t.Context(), []string{"eval", "replay", "--signet", db, "--embedder", embedderFile, "--prompt-file", promptFile}, strings.NewReader(""), &out, &errout)
 		var v struct {
@@ -145,8 +159,11 @@ func TestReplayLeavesTheSignetAlone(t *testing.T) {
 				t.Errorf("%s: %s%s changed", name, filepath.Base(db), suffix)
 			}
 		}
-		if after := replayDirs(t); len(after) != len(dirsBefore) {
-			t.Errorf("%s: left a working directory: %v", name, after)
+		if len(*made) != 1 || !strings.HasPrefix((*made)[0], "/tmp/mandalore-replay-") {
+			t.Fatalf("%s: made the working directories %q, want one /tmp/mandalore-replay-*", name, *made)
+		}
+		if _, err := os.Lstat((*made)[0]); !os.IsNotExist(err) {
+			t.Errorf("%s: left its working directory %s (%v)", name, (*made)[0], err)
 		}
 	}
 
