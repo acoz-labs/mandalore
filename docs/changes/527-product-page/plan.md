@@ -1,0 +1,280 @@
+# Plan: the Mandalore page lives here, at mandalore.acoz.dev
+
+## Issue
+
+Refs [#527](https://github.com/acoz-labs/mandalore/issues/527). The page now at
+<https://acoz.dev/projects/mandalore/> moves into this repository and is served at
+<https://mandalore.acoz.dev>, and publishing it becomes the last step of a release.
+
+Nothing goes live from this PR. After merge the reviewer deploys it and attaches the
+domain. There is no `VERSION` bump or product release. The redirect and the old page's
+removal are [acoz#242](https://github.com/acoz-labs/acoz/issues/242), which waits until
+the new page is live and verified.
+
+Three things need an answer before merge: the release procedure change ([below](#the-release-procedure-before-and-after)),
+the visible differences marked "needs a yes" ([below](#what-changes-for-a-reader)), and
+the preview itself.
+
+### Choices
+
+**Generator: a small Go program, no npm.** The page is one template filled with a version,
+dates and a changelog.
+
+- *Keeping Astro* gives the same markup for free, but brings `package.json`, a lock file, an npm
+  dependency tree and its advisories into a repository that has none, for one static page.
+- *Go* needs only the standard library: `html/template` escapes the text, and nothing new
+  has to be updated. The cost is porting 750 lines of markup once, and proving the result
+  matches (see [Proof](#proof)).
+
+It is a separate Go module in `site/` with no dependencies. `go list ./...` then skips it, so it
+stays out of the race steps, the product's `go.mod` and the release binaries.
+
+**Deploy: Cloudflare's documented upload API, called from the same program, not Wrangler.**
+Wrangler would put its npm tree in the one process that holds the token. The API covers a
+Worker with only static files ([direct uploads](https://developers.cloudflare.com/workers/static-assets/direct-upload/)).
+The preview deploy proves this early. If it doesn't work, I stop and bring back a plan change
+for a pinned Wrangler.
+
+**Hosting.** Two Workers with static files and no script: `mandalore-page` for production, with its
+`workers.dev` address and preview URLs off, and `mandalore-page-preview`, sent with
+`X-Robots-Tag: noindex`. Requests for static files are free and unlimited on the free plan.
+No AI, Vectorize, analytics or other paid feature.
+
+### Where the version, dates and changelog come from
+
+Each `docs/releases/X.Y.Z.md` gains one section at its end, and nothing above it changes:
+
+```markdown
+## On the product page
+
+Published: 2026-12-27
+
+- One changelog entry, on one line.
+```
+
+- **History.** All 38 releases on today's page have a file here. Their 83 entries and 38 dates
+  move with the wording unchanged.
+- **Version.** The file name gives it. The newest dated file is the current release, and the
+  install command and tagged links follow from it. No version is written anywhere else,
+  tests included.
+- **How the build knows a release is published.** It has a `Published:` date. The build
+  works offline and shows only dated files. The date is added after publication, never
+  in the release-preparation PR.
+- **How the publish step knows.** It doesn't trust the date. It reads this repository's public
+  GitHub releases without a credential, and refuses unless every dated file is a published,
+  non-draft, non-prerelease release with the same UTC date.
+- **Main holds a release file that isn't published yet.** The file has entries but no date. The build
+  leaves it out and says so, and the page can still be republished showing the previous release.
+- **Published, but not dated yet.** Publishing refuses, names the file and gives the date to add,
+  so the page can't be republished as if the old release were current.
+- **`docs/releases/unreleased.md` has content.** Nothing reads it. Only files named
+  `X.Y.Z.md` count, which also leaves out the old candidate guides.
+- **Page copy** for a new feature merges with the date, not with the feature, because the
+  page is published from main. The closeout checklist will say so.
+
+### What changes for a reader
+
+Forced by the new address, or asked for in the issue:
+
+- The canonical URL, `og:url`, share image URL, sitemap and `robots.txt` name the new address.
+- A small "by Acoz Labs" link to <https://acoz.dev> in the footer, beside "Built by Anthony
+  Costanzo". The top bar already links there and has no spare room on a phone.
+- Links to `/`, `/whoami/`, `/open-source/`, the two blog links and `/rss.xml` get
+  `https://acoz.dev` in front, so they reach the same places.
+
+Differences that need a yes, with my recommendation:
+
+- **Share card: change one line.** Its image prints "ACOZ.DEV / MANDALORE". Make it
+  "MANDALORE.ACOZ.DEV", since the issue says the card names the new address.
+- **404 page: a new, plain one** in the page's own colours: "404", "There's no page here." and
+  a link to the page. Today's is acoz.dev's, prints the requested path from a
+  server script, and can't move to static files.
+
+Recommended unchanged, so nothing to approve unless someone prefers otherwise:
+
+- the "acoz.dev" brand link at the top left, still going to acoz.dev;
+- "| acoz.dev" at the end of the title;
+- "← Back to open source";
+- the RSS link in the page's head, which is acoz.dev's feed.
+
+Not visible: the `generator` tag naming Astro goes, and the stylesheet gets a plain file name.
+
+### The commands
+
+`bin/product-page` compiles the program with the Cloudflare variables removed, then runs it.
+
+- `build --output DIR` writes the site. No network, no credential.
+- `preview` deploys to the preview Worker only.
+- `publish` deploys to production and verifies the live page.
+- `verify` compares the live page with a build of the current checkout. No credential.
+- `rollback --version ID` returns to an earlier Worker version and verifies it.
+- `detach-domain` takes the address down. It is the rollback for the first deploy.
+
+`publish` refuses, before it uploads anything, when:
+
+- the work tree has any changed or untracked file;
+- `--commit` isn't the full SHA of HEAD, or HEAD isn't the tip of this repository's `main` on GitHub;
+- a dated release isn't published, a date differs, or a newer published release has no date;
+- GitHub can't be read, including when its hourly limit is used up (it prints the reset time);
+- `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ACCOUNT_ID` is missing (it names which);
+- the domain isn't attached and `--attach-domain` wasn't given.
+
+**Verifying.** It fetches the page and every file from the live address and compares them byte for byte
+with the build, then checks the version, date, canonical URL, 404, `http` redirect and headers. For
+`robots.txt` it checks that ours is included, because Cloudflare adds its own text on this zone. It
+retries for 5 minutes and needs three good rounds in a row. If they don't come it exits non-zero,
+says the release isn't finished, and prints the previous version ID with the rollback command. It
+doesn't roll back by itself.
+
+**A rerun with nothing new** finds the live page already equal to the build, uploads nothing,
+verifies, and exits 0. A run interrupted after the deploy ends the same way. One interrupted before
+it uploads again, which is harmless. Just before switching, it checks that the active version is
+still the one it started from, and refuses if someone else deployed.
+
+**The credential** is read from the environment only. The program talks to `api.cloudflare.com`,
+`api.github.com` and the page's own address, and sends the token to the first alone. Errors carry
+Cloudflare's code and message, never a header, the token, the account ID or an upload token.
+The receipt holds the commit, version, file hashes and Worker version IDs.
+
+### First go-live
+
+The reviewer does this once, after merge:
+
+1. `publish --commit SHA --attach-domain`. It creates the production Worker, which nobody can reach
+   yet, and turns its `workers.dev` address off.
+2. The same command attaches `mandalore.acoz.dev`. Cloudflare then creates the DNS record and the
+   certificate. It refuses if another Worker or DNS record already has the name.
+3. It waits up to 30 minutes for the certificate, then verifies as above. A timeout changes nothing: rerun
+   `verify`.
+4. The reviewer runs the browser checks against the live address, then posts the receipt.
+5. Only then can acoz#242 start.
+
+**Will the existing token do?** Cloudflare documents attach and detach as needing only
+`Workers Scripts Write` on the account, which deploying acoz.dev needs too. Attaching also needs the zone's ID, which
+the program reads from the account's existing Worker domains, not the zone API. This is
+untested, because I don't touch production. If attaching is refused, step 1 stands with nothing public. The
+narrowest token to ask for is then Workers Scripts: Edit on this account, plus Workers Routes: Edit on
+the acoz.dev zone only. The other way is to attach the domain once by hand in the dashboard.
+
+### The release procedure, before and after
+
+**Before.** Publish the release and verify it. Record and finalize it, with a record PR. Open an issue and
+PR in the acoz repository, copy the version, date and changelog there, and deploy that site. A release
+could finish with "website update pending".
+
+**After.**
+
+1. The release-preparation PR writes the page's changelog entries in the release's own notes, undated.
+2. Publish the release and verify it, as today.
+3. The record PR, which already follows each release, adds `Published: DATE`, and merges before the
+   release is finalized.
+4. Run `bin/product-page publish`. It deploys the page and checks that the live page shows the new version.
+5. Record and finalize the release. This now requires a `product-page-live` result, so **a release isn't
+   finished until the live page shows it**.
+
+**What it costs:** the record PR has to merge before finalizing, so the notes link the issue rather than
+the final receipt. If step 4 fails, the published release stands but stays open.
+
+## Files that change
+
+New:
+
+- `site/`: `go.mod`, the program and its tests, the page and 404 templates, stylesheet, copy script, font
+  with its licence, share card (SVG and PNG), favicon and touch icon.
+- `site/browser/`: the browser checks and the share-card generator, ported from the acoz repository.
+  They need Playwright, pinned in a `package.json` of their own. `bin/ci` doesn't run them, and they never
+  see a credential.
+- `bin/product-page`.
+
+Changed:
+
+- `docs/releases/X.Y.Z.md`, all 38: the section above, added at the end.
+- `bin/ci`: one step of its own for `site/` (format, vet, tests, a build).
+- `.sdlc/config.json`: `product-page-live` joins `release_criteria`.
+- `docs/product-page-closeout.md`: rewritten for the new procedure under the same name, since published notes link to it.
+  It keeps the still-valid rules from acoz's `docs/mandalore-releases.md`.
+- `docs/delivery.md`, `docs/deployment.md`, `docs/repository.md`: the last step, the commands, the two
+  variable names, rollback, and lessons.
+
+Not changed:
+
+- `AGENTS.md` and `docs/operations/local-verification.md` belong to the shared template and are hash-checked,
+  so the procedure goes in the repository's own files.
+- The README has no link to the old page, so there is nothing to repoint.
+- The old address stays in the 1.1.0, 1.2.0, 1.3.0 and 1.4.0 notes, which are dated evidence. The only
+  other link, in the closeout checklist, is updated.
+- acoz's decision record 007 stays there. It records dated permissions for that repository.
+
+## Order of work
+
+1. This plan, alone. Code waits for its review.
+2. Move the history into the release files, with a script that compares every entry and date with the source.
+3. The build, templates and files, with their tests and the `bin/ci` step.
+4. The browser checks, and the comparison with the live page from a local server.
+5. The GitHub check and the deploy, verify, rollback and detach commands, tested against fake servers.
+6. Deploy the preview. Run the comparison and browser checks on it. Rehearse a second deploy, a rerun with
+   nothing new, and a rollback there.
+7. Docs, simplify, self-review with the security pass, full `bin/ci`.
+8. The lead takes the preview and the procedure change to the requester. Merge waits for both answers.
+
+## Risks
+
+- **The page shows an unreleased version.** It takes a date added early *and* a wrong GitHub check. Tests
+  plant each on its own.
+- **The port loses or alters something.** The comparison covers every element, attribute and text node, and
+  fails on any difference that isn't listed.
+- **The token leaks.** Tests put known fake values in the variables and make each call fail, then search all
+  output and the receipt for them.
+- **A deploy hits the wrong Worker.** Names are constants. No command takes one, and `preview` can't reach production.
+- **GitHub's anonymous limit** is 60 requests an hour, and release checks use many. Publishing uses about two. If the
+  limit is reached it refuses, and can be rerun after the reset.
+- **A fix release on 2.x** may have no file on main. If it is older than the page's current release,
+  publishing prints a warning and goes on. If newer, it refuses.
+- **The certificate makes the hostname public** in transparency logs. That is intended.
+- **Cloudflare settings on the zone** could rewrite the HTML. Today they don't. If that changes, the byte
+  comparison fails and shows it.
+
+## Proof
+
+**Same page.** A script in this folder compares the preview with
+<https://acoz.dev/projects/mandalore/> and fails on any difference not in the list above:
+
+- every element, attribute and text node, in order;
+- full-page screenshots at 390 and 1440 pixels wide, pixel by pixel, with any difference allowed only in the footer;
+- the share card's pixels, with differences allowed only in the changed line;
+- response headers. One expected difference: the new page's HTML has an `ETag`.
+
+A copy of the old page is kept with the results, since acoz#242 removes it.
+
+**Browser checks**, at the same five widths as today: the six anchors, each landing at its section's top;
+the setup prompt byte for byte, on the page and once copied; every copy button; a refused clipboard; keyboard
+order, skip link and focus outline; no JavaScript; 200% text; no sideways scrolling; no console error. Also
+the canonical URL, sitemap, share card tags and 404. Only Chromium runs. Safari, Firefox and screen
+readers aren't covered, as today.
+
+**In `bin/ci`** there is no new tool: Go is already required, and the step uses no network. Tests cover:
+
+- undated, unpublished, wrongly dated, malformed and duplicate releases, and text planted in `unreleased.md`;
+- the setup prompt's hash, the anchors, that no link starts with `/` except to the site's own files, and that
+  removed features appear only in the changelog;
+- each refusal of `publish`, its rerun, a failed verification, a concurrent deploy, and rollback.
+
+No test names the current version, so a release edits none of them.
+
+**The reviewer exercises on the real thing:** the preview, a refused publish for each reason above, then the
+go-live, a rerun that uploads nothing, and the live checks.
+
+Not checked yet: that GitHub's publication dates equal the page's for the 1.x releases. acoz's tests tie only
+2.0.0 and later to GitHub. If any differ, I'll report them rather than change a date.
+
+## Rollback
+
+- **A bad page after a later deploy.** Check out the commit the earlier version was built from (it is in
+  the receipt and on the Worker version), then run `rollback --version ID`. Cloudflare keeps the 100 newest versions. If this
+  takes the page back to an older release, the newer release counts as unfinished again.
+- **The first deploy, with no earlier version.** `detach-domain` removes the address. The old page is
+  still up at acoz.dev, so readers lose nothing. The certificate stays until removed by hand, and does no harm.
+- **After acoz#242 redirects the old address**, taking this one down would leave readers with nothing.
+  Undo that redirect first, or fix the page forward.
+- **The code and docs.** Revert the PR. No product data, schema or binary is involved. Before go-live
+  this removes everything except the preview Worker, which can be deleted.
