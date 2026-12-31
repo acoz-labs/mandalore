@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Browser checks for the product page. bin/ci doesn't run them; docs/product-page-closeout.md says when to.",
+  "dependencies": {
+    "pixelmatch": "8.0.0",
+    "playwright": "1.66.1",
+    "pngjs": "7.0.0"
+  }
+}
