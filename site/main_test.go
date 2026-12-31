@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -523,6 +525,29 @@ func TestALostDeploymentAnswer(t *testing.T) {
 	wantError(t, "Cloudflare gone", err, "may be deployed", way)
 	if r.Deployed != deployedUnknown {
 		t.Errorf("Cloudflare gone: %+v", r)
+	}
+}
+
+// One kept connection can go on getting a single version, old or new, so each
+// request of the live check opens its own.
+func TestEachLiveRequestOpensAConnection(t *testing.T) {
+	var opened atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "page") }))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+	live := newLiveClient()
+	for range 5 {
+		if _, body, err := live.get(context.Background(), server.URL, false); err != nil || string(body) != "page" {
+			t.Fatalf("%q, %v", body, err)
+		}
+	}
+	if n := opened.Load(); n != 5 {
+		t.Errorf("5 requests opened %d connections", n)
 	}
 }
 

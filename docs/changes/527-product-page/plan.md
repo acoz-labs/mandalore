@@ -353,7 +353,7 @@ Not changed:
 
 ## Proof
 
-**Same page.** `site/browser/compare.mjs` compares the preview with
+**Same page.** A script used once for this move, and kept out of the repository, compares the preview with
 <https://acoz.dev/projects/mandalore/> and fails on any difference not in the list above:
 
 - every element, attribute and text node, in order, with Cloudflare's analytics script on today's page as the one
