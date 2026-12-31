@@ -17,11 +17,12 @@ whether the page is up:
 
 - **Closed:** it is. Follow the steps below.
 - **Reopened** after [the first publish was undone](#undo-the-first-publish): it is
-  down. The page acoz.dev then shows is an old copy that stops at 4.1.0. Don't update
-  it: it doesn't meet `product-page-live`. Do steps 1 to 3, report **product
-  published; product page pending**, and leave the release open. When the page can
-  come back, run [the first publish](#the-first-publish) again as step 4, with
-  `--attach-domain`, then do step 5.
+  down. The page acoz.dev then shows is an old copy that stops at 4.1.0, and it
+  doesn't meet `product-page-live`. Fix the cause and do steps 1 to 3. For step 4,
+  run [the first publish](#the-first-publish) again, which attaches the address
+  again. Until it passes, report **product published; product page pending** and
+  don't finalize the release. Then close #527, and put acoz's redirect back if it
+  was undone.
 
 ## Steps
 
@@ -172,23 +173,28 @@ A published release stays published: don't rebuild, retag or delete it. Report
 
 ### Undo the first publish
 
-This takes the address down, so prefer a rollback or a fix. The order matters: the old
-address redirects here, and readers would be left with nothing.
+This takes the address down, so it is the last resort: prefer a rollback or a fix.
+Browsers keep the old address's 301 to this one, so even in the right order some
+readers will find nothing. For the same reason, **never redirect mandalore.acoz.dev to
+the old address**: the two would send those browsers round in a loop.
 
-1. **Undo the redirect.** In a checkout of acoz-labs/acoz, with that site's deploy
-   credential, restore its last version that has the old page:
+The old address redirects here, so undo that first. Nobody has run these steps yet.
+
+1. **Restore acoz.dev's version from before the redirect,**
+   `06487a4d-6f19-47d7-8c44-16957f6958eb`. acoz's
+   [runbook](https://github.com/acoz-labs/acoz/blob/main/docs/runbook.md#undoing-the-redirect-or-taking-mandaloreacozdev-down)
+   has the procedure, and its
+   [release evidence](https://github.com/acoz-labs/acoz/issues/242#issuecomment-8261247006)
+   the command. This covers all of acoz.dev, so check first which later releases it
+   would undo.
+2. **Check that the old page is back,** without following redirects, and not in a
+   browser, which may have kept the 301:
 
    ```sh
-   npx wrangler versions deploy 06487a4d-6f19-47d7-8c44-16957f6958eb@100% \
-     --config wrangler.production.jsonc --yes
+   curl -si https://acoz.dev/projects/mandalore/ | grep -Eo '^HTTP.*|<link rel="canonical"[^>]*>'
    ```
 
-   Nobody has run this command yet
-   ([where it comes from](https://github.com/acoz-labs/acoz/issues/242#issuecomment-8261247006)).
-   It also undoes every acoz.dev release made since the redirect. Check that
-   <https://acoz.dev/projects/mandalore/> answers 200.
-2. **Make it last.** Revert [acoz#244](https://github.com/acoz-labs/acoz/pull/244) on
-   acoz's main, or its next deploy brings the redirect back.
+   It must show 200 and the canonical link `https://acoz.dev/projects/mandalore/`.
 3. **Only then take this address down,** and reopen #527:
 
    ```sh
@@ -196,6 +202,6 @@ address redirects here, and readers would be left with nothing.
      --domain mandalore.acoz.dev --receipt NEW_FILE
    ```
 
-**Never redirect mandalore.acoz.dev to the old address,** even for a while. Browsers
-keep the old address's 301 to this one, so the two would send them round in a loop.
-For the same reason, some readers still come here after step 3 and find nothing.
+Step 1 is temporary: acoz's next deploy from main brings the redirect back. To make it
+last, revert [acoz#244](https://github.com/acoz-labs/acoz/pull/244) there before
+anything else is deployed.
